@@ -18,3 +18,7 @@ dist/
 
 # Logs
 *.log
+note
+
+Assignments.tsx.before-repair.bak
+README.txt
