@@ -257,3 +257,35 @@ class SchoolPartnershipFilter(BaseModel):
             )
 
         return self
+
+# ============================================================
+# SCHOOL PARTNERSHIP ACADEMIC YEAR SCHEMAS
+# ============================================================
+
+class SchoolPartnershipAcademicYearCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    academic_year: AcademicYear
+    start_date: date
+    end_date: Optional[date] = None
+    is_active: bool = True
+
+    @model_validator(mode="after")
+    def validate_dates(self):
+        if self.end_date is not None and self.end_date < self.start_date:
+            raise ValueError("Academic-year end date cannot be earlier than its start date.")
+        return self
+
+
+class SchoolPartnershipAcademicYearResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    school_partnership_id: int
+    academic_year: str
+    start_date: date
+    end_date: Optional[date] = None
+    is_active: bool
+    created_by_id: Optional[int] = None
+    created_at: datetime
+    updated_at: datetime

@@ -1,3 +1,4 @@
+import RecordDocumentsPanel from "../components/documents/RecordDocumentsPanel";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
@@ -15,6 +16,7 @@ import {
   Users,
   Archive,
   RotateCcw,
+  Upload,
 } from "lucide-react";
 
 import api from "../services/api";
@@ -22,6 +24,7 @@ import { getApiErrorMessage } from "../services/apiError";
 import { useAuth } from "../context/AuthContext";
 import InstitutionForm from "../components/forms/InstitutionForm";
 import InstitutionContacts from "../components/forms/InstitutionContacts";
+import InstitutionImportPanel from "../components/institutions/InstitutionImportPanel";
 
 // ============================================================
 // TYPES
@@ -109,6 +112,7 @@ export default function Institutions() {
 
   // Institution form modal
   const [showInstitutionForm, setShowInstitutionForm] = useState(false);
+  const [showImportPanel, setShowImportPanel] = useState(false);
 
   // Selected institution: null means Create mode.
   const [selectedInstitution, setSelectedInstitution] =
@@ -139,6 +143,14 @@ export default function Institutions() {
     "ADMIN",
     "MANAGEMENT",
     "EMPLOYEE",
+  ].includes(userRole);
+
+  // Keep this list aligned with the institution import API permissions.
+  const canImportInstitutions = [
+    "ADMIN",
+    "MANAGEMENT",
+    "EMPLOYEE",
+    "REGIONAL_MANAGER",
   ].includes(userRole);
 
   // Admin, Management and Employee can edit institutions.
@@ -447,6 +459,18 @@ export default function Institutions() {
             </button>
           )}
 
+          {canImportInstitutions && (
+            <button
+              type="button"
+              onClick={() => setShowImportPanel((current) => !current)}
+              aria-expanded={showImportPanel}
+              className="inline-flex items-center justify-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-sm font-medium text-blue-700 shadow-sm transition hover:bg-blue-100"
+            >
+              <Upload size={16} />
+              Import CSV
+            </button>
+          )}
+
           {/* REFRESH */}
 
           <button
@@ -467,6 +491,16 @@ export default function Institutions() {
 
         </div>
       </div>
+
+      {showImportPanel && canImportInstitutions && (
+        <InstitutionImportPanel
+          onClose={() => setShowImportPanel(false)}
+          onImported={() => {
+            setLoading(true);
+            void fetchInstitutions();
+          }}
+        />
+      )}
 
       {/* ================================================== */}
       {/* STATISTICS */}
@@ -978,6 +1012,7 @@ export default function Institutions() {
                 </div>
               ))}
             </dl>
+            <RecordDocumentsPanel module="INSTITUTION" recordId={institutionDetails.id} recordName={institutionDetails.name} />
           </section>
         </div>
       )}

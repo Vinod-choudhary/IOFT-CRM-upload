@@ -1,24 +1,47 @@
-# Environment variables
+# Secrets and local environment
 .env
 .env.*
 !.env.example
+!deployment/windows/.env.production.example
 
 # Python
 .venv/
+venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
 
-# Node
+# Node / build output
 node_modules/
 dist/
+build/
+coverage/
 
-# IDE
+# IDE / OS
 .vscode/
+.idea/
+.DS_Store
+Thumbs.db
 
-# Logs
+# Runtime logs and local databases
 *.log
-note
+*.sqlite
+*.sqlite3
+backend/ioft_test.db
 
-Assignments.tsx.before-repair.bak
-README.txt
+# Private uploaded content and backups
+backend/private_uploads/
+private_uploads/
+*.backup
+*.dump
+*.bak
+*.zip
+
+# Temporary and editor files
+*.tmp
+*.swp
+*.before-*.bak
+
+note

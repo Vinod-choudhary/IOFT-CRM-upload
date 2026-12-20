@@ -17,12 +17,14 @@ Endpoints:
 from datetime import date
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from app.core.dependencies import get_db, require_roles
 from app.modules.users.user import User
 from app.modules.reports import service
+from app.modules.reports.export_service import build_report_export
 
 
 # =============================================================
@@ -42,6 +44,7 @@ router = APIRouter(
 REPORT_ACCESS_ROLES = (
     "ADMIN",
     "MANAGEMENT",
+    "REGIONAL_MANAGER",
     "EMPLOYEE",
     "TRAINER_COORDINATOR",
     "TRAINER",
@@ -96,6 +99,54 @@ def get_reports_summary(
     return service.get_reports_summary(
         db=db,
         current_user=current_user,
+    )
+
+
+
+
+# =============================================================
+# 4. PERMISSION-AWARE CSV EXPORT
+# =============================================================
+
+@router.get(
+    "/{report_type}/export",
+    summary="Export a permission-scoped report as CSV, XLSX or PDF",
+)
+def export_detailed_report(
+    report_type: str,
+    request: Request,
+    start_date: Optional[date] = Query(default=None),
+    end_date: Optional[date] = Query(default=None),
+    status: Optional[str] = Query(default=None),
+    export_format: str = Query(default="csv", alias="format"),
+    scope: str = Query(default="all", pattern="^(all|page)$"),
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=500),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(*REPORT_ACCESS_ROLES)),
+):
+    content, filename, media_type, record_count = build_report_export(
+        db=db,
+        current_user=current_user,
+        report_type=report_type,
+        start_date=start_date,
+        end_date=end_date,
+        status=status,
+        export_format=export_format,
+        scope=scope,
+        skip=skip,
+        limit=limit,
+        request=request,
+    )
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Export-Record-Count": str(record_count),
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 

@@ -94,3 +94,11 @@ class SchoolPartnership(Base):
     institution = relationship("Institution")
 
     created_by = relationship("User")
+
+    academic_years = relationship(
+        "SchoolPartnershipAcademicYear",
+        back_populates="partnership",
+        cascade="all, delete-orphan",
+        order_by="SchoolPartnershipAcademicYear.start_date",
+    )
+

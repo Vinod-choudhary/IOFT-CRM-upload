@@ -13,6 +13,7 @@ from app.modules.leads.follow_up_notifications import (
     create_reassignment_notification,
 )
 from app.modules.leads.lead import Lead
+from app.core.geographic_access import apply_geographic_scope
 
 
 def _snapshot(follow_up: FollowUp) -> dict:
@@ -67,11 +68,13 @@ def _role_name(user: User | None) -> str:
     )
 
 
-def _scope_query(query, current_user: User | None):
+def _scope_query(query, current_user: User | None, db: Session | None = None):
     """
     ADMIN and MANAGEMENT can view all follow-ups.
     EMPLOYEE sees follow-ups assigned to them or attached to their leads.
     TRAINER_COORDINATOR sees follow-ups assigned to them.
+    REGIONAL_MANAGER sees and manages follow-ups linked to institutions
+    inside their configured geographic scope.
     """
     if current_user is None:
         return query
@@ -80,6 +83,12 @@ def _scope_query(query, current_user: User | None):
 
     if role in {"ADMIN", "MANAGEMENT"}:
         return query
+
+    if role == "REGIONAL_MANAGER":
+        if db is None:
+            return query.filter(FollowUp.id == -1)
+        scoped_ids = apply_geographic_scope(db.query(Institution), Institution, db, current_user).with_entities(Institution.id).subquery()
+        return query.filter(or_(FollowUp.institution_id.in_(scoped_ids), FollowUp.lead_id.in_(db.query(Lead.id).filter(Lead.institution_id.in_(scoped_ids)))))
 
     if role == "EMPLOYEE":
         return query.outerjoin(
@@ -97,12 +106,23 @@ def _scope_query(query, current_user: User | None):
     raise HTTPException(status_code=403, detail="You cannot access follow-up records.")
 
 
-def _ensure_can_access(follow_up: FollowUp, current_user: User | None):
+def _ensure_can_access(follow_up: FollowUp, current_user: User | None, db: Session | None = None):
     if current_user is None:
         return
 
     role = _role_name(current_user)
     if role in {"ADMIN", "MANAGEMENT"}:
+        return
+
+    if role == "REGIONAL_MANAGER":
+        institution_id = follow_up.institution_id or (follow_up.lead.institution_id if follow_up.lead else None)
+        if db is None or institution_id is None:
+            raise HTTPException(status_code=404, detail="Follow-up record not found.")
+        institution = db.query(Institution).filter(Institution.id == institution_id).first()
+        if institution is None:
+            raise HTTPException(status_code=404, detail="Follow-up record not found.")
+        from app.core.geographic_access import ensure_geographic_access
+        ensure_geographic_access(db, Institution, institution, current_user)
         return
 
     if role == "EMPLOYEE":
@@ -129,7 +149,7 @@ def get_follow_up_or_404(
     current_user: User | None = None,
 ):
     query = db.query(FollowUp).filter(FollowUp.id == follow_up_id)
-    follow_up = _scope_query(query, current_user).first()
+    follow_up = _scope_query(query, current_user, db).first()
 
     if not follow_up:
         raise HTTPException(status_code=404, detail="Follow-up record not found.")
@@ -239,6 +259,17 @@ def create_follow_up(db: Session, data, current_user: User):
     payload = data.model_dump()
     _ensure_can_create_for_lead(payload.get("lead_id"), current_user, db)
 
+    if _role_name(current_user) == "REGIONAL_MANAGER":
+        institution_id = payload.get("institution_id")
+        if institution_id is None and payload.get("lead_id") is not None:
+            linked_lead = db.query(Lead).filter(Lead.id == payload["lead_id"]).first()
+            institution_id = linked_lead.institution_id if linked_lead else None
+        institution = db.query(Institution).filter(Institution.id == institution_id).first() if institution_id else None
+        if institution is None:
+            raise HTTPException(status_code=404, detail="Associated institution not found.")
+        from app.core.geographic_access import ensure_geographic_access
+        ensure_geographic_access(db, Institution, institution, current_user)
+
     validate_associations(
         db,
         payload.get("lead_id"),
@@ -315,7 +346,7 @@ def list_follow_ups(
             detail="Pagination must use skip >= 0 and limit between 1 and 500.",
         )
 
-    query = _scope_query(db.query(FollowUp), current_user)
+    query = _scope_query(db.query(FollowUp), current_user, db)
 
     for column, value in (
         (FollowUp.lead_id, lead_id),
@@ -389,6 +420,19 @@ def update_follow_up(
     }
     merged.update(updates)
 
+    if _role_name(current_user) == "REGIONAL_MANAGER":
+        target_institution_id = merged.get("institution_id")
+        if target_institution_id is None and merged.get("lead_id") is not None:
+            target_lead = db.query(Lead).filter(Lead.id == merged["lead_id"]).first()
+            target_institution_id = target_lead.institution_id if target_lead else None
+        target_institution = db.query(Institution).filter(Institution.id == target_institution_id).first() if target_institution_id else None
+        if target_institution is None:
+            raise HTTPException(status_code=404, detail="Associated institution not found.")
+        from app.core.geographic_access import ensure_geographic_access
+        ensure_geographic_access(db, Institution, target_institution, current_user)
+
+    if "lead_id" in updates and merged["lead_id"] != follow_up.lead_id:
+        _ensure_can_create_for_lead(merged["lead_id"], current_user, db)
     validate_associations(
         db,
         merged["lead_id"],

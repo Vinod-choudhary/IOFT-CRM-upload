@@ -9,17 +9,19 @@ ownership because those relationships are not represented in the supplied
 models.
 """
 
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime
 
-from sqlalchemy import distinct, or_
+from sqlalchemy import distinct, func, or_
 from sqlalchemy.orm import Session, joinedload
 
 from app.modules.institutions.institution import Institution
 from app.modules.leads.lead import Lead
 from app.modules.leads.follow_up import FollowUp
+from app.modules.leads.follow_up_notifications import CRM_TIMEZONE
 from app.modules.collaborations.school_partnership import SchoolPartnership
 from app.modules.collaborations.college_engagement import CollegeEngagement
 from app.modules.trainers.trainer import Trainer
+from app.modules.trainers.trainer_skill import TrainerSkill
 from app.modules.trainers.trainer_availability import TrainerAvailability
 from app.modules.training.training_program import TrainingProgram
 from app.modules.training.batch import Batch
@@ -27,6 +29,7 @@ from app.modules.training.training_session import TrainingSession
 from app.modules.training.trainer_assignment import TrainerAssignment
 from app.modules.users.user import User
 from app.modules.audit.models import AuditLog
+from app.core.geographic_access import apply_geographic_scope
 
 
 ADMIN_ROLE = "ADMIN"
@@ -41,6 +44,7 @@ VALID_DASHBOARD_ROLES = {
     EMPLOYEE_ROLE,
     TRAINER_COORDINATOR_ROLE,
     TRAINER_ROLE,
+    "REGIONAL_MANAGER",
 }
 
 
@@ -59,14 +63,15 @@ def get_user_role(current_user: User) -> str:
     return (current_user.role.name or "").strip().upper().replace("-", "_").replace(" ", "_")
 
 
-def get_institution_statistics(db: Session) -> dict:
-    """Organization-wide institution counts for authorized management roles."""
+def get_institution_statistics(db: Session, current_user: User | None = None) -> dict:
+    """Institution counts; Regional Managers are filtered at SQL query level."""
+    query = apply_geographic_scope(db.query(Institution), Institution, db, current_user) if current_user else db.query(Institution)
     return {
-        "total_institutions": get_count(db, Institution),
-        "total_schools": get_count(db, Institution, Institution.institution_type == "SCHOOL"),
-        "total_colleges": get_count(db, Institution, Institution.institution_type == "COLLEGE"),
-        "active_institutions": get_count(db, Institution, Institution.is_active.is_(True)),
-        "inactive_institutions": get_count(db, Institution, Institution.is_active.is_(False)),
+        "total_institutions": query.count(),
+        "total_schools": query.filter(Institution.institution_type == "SCHOOL").count(),
+        "total_colleges": query.filter(Institution.institution_type == "COLLEGE").count(),
+        "active_institutions": query.filter(Institution.is_active.is_(True)).count(),
+        "inactive_institutions": query.filter(Institution.is_active.is_(False)).count(),
     }
 
 
@@ -97,6 +102,9 @@ def get_lead_statistics(db: Session, current_user: User, role: str) -> dict:
     query = db.query(Lead)
     if role == EMPLOYEE_ROLE:
         query = query.filter(Lead.assigned_employee_id == current_user.id)
+    elif role == "REGIONAL_MANAGER":
+        scoped_institutions = apply_geographic_scope(db.query(Institution), Institution, db, current_user).with_entities(Institution.id).subquery()
+        query = query.filter(Lead.institution_id.in_(scoped_institutions))
 
     total = query.count()
     converted = query.filter(Lead.lead_status == "CONVERTED").count()
@@ -114,45 +122,99 @@ def get_lead_statistics(db: Session, current_user: User, role: str) -> dict:
     }
 
 
-def get_collaboration_statistics(db: Session) -> dict:
-    """School partnership and college engagement counts."""
+def get_collaboration_statistics(db: Session, current_user: User | None = None) -> dict:
+    """School partnership and college engagement counts, region-scoped when required."""
+    school_query = db.query(SchoolPartnership)
+    college_query = db.query(CollegeEngagement)
+    if current_user and get_user_role(current_user) == "REGIONAL_MANAGER":
+        scoped_institutions = apply_geographic_scope(
+            db.query(Institution), Institution, db, current_user
+        ).with_entities(Institution.id).subquery()
+        school_query = school_query.filter(SchoolPartnership.institution_id.in_(scoped_institutions))
+        college_query = college_query.filter(CollegeEngagement.institution_id.in_(scoped_institutions))
     return {
-        "total_school_partnerships": get_count(db, SchoolPartnership),
+        "total_school_partnerships": school_query.count(),
         "active_school_partnerships": get_count(
             db, SchoolPartnership,
             SchoolPartnership.partnership_status == "ACTIVE",
             SchoolPartnership.is_active.is_(True),
-        ),
+        ) if current_user is None or get_user_role(current_user) != "REGIONAL_MANAGER" else school_query.filter(
+            SchoolPartnership.partnership_status == "ACTIVE", SchoolPartnership.is_active.is_(True)
+        ).count(),
         "paused_school_partnerships": get_count(
             db, SchoolPartnership, SchoolPartnership.partnership_status == "PAUSED"
-        ),
+        ) if current_user is None or get_user_role(current_user) != "REGIONAL_MANAGER" else school_query.filter(
+            SchoolPartnership.partnership_status == "PAUSED"
+        ).count(),
         "completed_school_partnerships": get_count(
             db, SchoolPartnership, SchoolPartnership.partnership_status == "COMPLETED"
-        ),
-        "total_college_engagements": get_count(db, CollegeEngagement),
+        ) if current_user is None or get_user_role(current_user) != "REGIONAL_MANAGER" else school_query.filter(
+            SchoolPartnership.partnership_status == "COMPLETED"
+        ).count(),
+        "total_college_engagements": college_query.count(),
         "active_college_engagements": get_count(
             db, CollegeEngagement,
             CollegeEngagement.engagement_status == "ACTIVE",
             CollegeEngagement.is_active.is_(True),
-        ),
+        ) if current_user is None or get_user_role(current_user) != "REGIONAL_MANAGER" else college_query.filter(
+            CollegeEngagement.engagement_status == "ACTIVE", CollegeEngagement.is_active.is_(True)
+        ).count(),
         "planned_college_engagements": get_count(
             db, CollegeEngagement, CollegeEngagement.engagement_status == "PLANNED"
-        ),
+        ) if current_user is None or get_user_role(current_user) != "REGIONAL_MANAGER" else college_query.filter(
+            CollegeEngagement.engagement_status == "PLANNED"
+        ).count(),
         "completed_college_engagements": get_count(
             db, CollegeEngagement, CollegeEngagement.engagement_status == "COMPLETED"
-        ),
+        ) if current_user is None or get_user_role(current_user) != "REGIONAL_MANAGER" else college_query.filter(
+            CollegeEngagement.engagement_status == "COMPLETED"
+        ).count(),
     }
 
 
-def get_trainer_statistics(db: Session) -> dict:
-    """Trainer profile counts."""
+def get_trainer_statistics(db: Session, current_user: User | None = None) -> dict:
+    """Trainer profile counts, geographically scoped for Regional Managers."""
+    trainer_query = db.query(Trainer)
+    if current_user and get_user_role(current_user) == "REGIONAL_MANAGER":
+        trainer_query = apply_geographic_scope(trainer_query, Trainer, db, current_user)
+    domain_rows = (
+        db.query(TrainerSkill.technical_domain, func.count(TrainerSkill.id))
+        .join(Trainer, Trainer.id == TrainerSkill.trainer_id)
+        .filter(TrainerSkill.technical_domain.isnot(None))
+        .group_by(TrainerSkill.technical_domain)
+        .order_by(TrainerSkill.technical_domain)
+    )
+    if current_user and get_user_role(current_user) == "REGIONAL_MANAGER":
+        scoped_trainer_ids = trainer_query.with_entities(Trainer.id).subquery()
+        domain_rows = domain_rows.filter(TrainerSkill.trainer_id.in_(scoped_trainer_ids))
+    domain_rows = domain_rows.all()
+    location_rows = (
+        trainer_query.with_entities(Trainer.city, func.count(Trainer.id))
+        .filter(Trainer.city.isnot(None))
+        .group_by(Trainer.city)
+        .order_by(Trainer.city)
+        .all()
+    )
     return {
-        "total_trainers": get_count(db, Trainer),
-        "active_trainers": get_count(db, Trainer, Trainer.is_active.is_(True)),
-        "inactive_trainers": get_count(db, Trainer, Trainer.is_active.is_(False)),
-        "internal_trainers": get_count(db, Trainer, Trainer.trainer_type == "INTERNAL"),
-        "external_trainers": get_count(db, Trainer, Trainer.trainer_type == "EXTERNAL"),
-        "freelance_trainers": get_count(db, Trainer, Trainer.trainer_type == "FREELANCE"),
+        "total_trainers": trainer_query.count(),
+        "active_trainers": trainer_query.filter(Trainer.is_active.is_(True)).count(),
+        "inactive_trainers": trainer_query.filter(Trainer.is_active.is_(False)).count(),
+        "archived_trainers": trainer_query.filter(Trainer.lifecycle_status == "ARCHIVED").count(),
+        "linked_trainers": trainer_query.filter(Trainer.user_id.isnot(None)).count(),
+        "unlinked_trainers": trainer_query.filter(Trainer.user_id.is_(None)).count(),
+        "internal_trainers": trainer_query.filter(Trainer.trainer_type == "INTERNAL").count(),
+        "external_trainers": trainer_query.filter(Trainer.trainer_type == "EXTERNAL").count(),
+        "freelance_trainers": trainer_query.filter(Trainer.trainer_type == "FREELANCE").count(),
+        "trainers_by_domain": {
+            domain: count
+            for domain, count in domain_rows
+            if domain
+        },
+        "trainers_by_location": {
+            location: count
+            for location, count in location_rows
+            if location
+        },
     }
 
 
@@ -162,6 +224,25 @@ def get_training_statistics(db: Session, current_user: User, role: str) -> dict:
     batch_query = db.query(Batch)
     session_query = db.query(TrainingSession)
     assignment_query = db.query(TrainerAssignment)
+
+    if role == "REGIONAL_MANAGER":
+        scoped_institutions = apply_geographic_scope(
+            db.query(Institution), Institution, db, current_user
+        ).with_entities(Institution.id).subquery()
+        scoped_programs = db.query(TrainingProgram.id).filter(
+            TrainingProgram.institution_id.in_(scoped_institutions)
+        ).subquery()
+        scoped_batches = db.query(Batch.id).filter(
+            Batch.training_program_id.in_(scoped_programs)
+        ).subquery()
+        program_query = program_query.filter(TrainingProgram.id.in_(scoped_programs))
+        batch_query = batch_query.filter(Batch.training_program_id.in_(scoped_programs))
+        session_query = session_query.filter(TrainingSession.batch_id.in_(scoped_batches))
+        assignment_query = assignment_query.filter(or_(
+            TrainerAssignment.training_program_id.in_(scoped_programs),
+            TrainerAssignment.batch_id.in_(scoped_batches),
+            TrainerAssignment.training_session_id.in_(db.query(TrainingSession.id).filter(TrainingSession.batch_id.in_(scoped_batches))),
+        ))
 
     if role == TRAINER_ROLE:
         trainer = (
@@ -272,9 +353,17 @@ def get_follow_up_statistics(db: Session, current_user: User, role: str) -> dict
     query = db.query(FollowUp)
     if role == EMPLOYEE_ROLE:
         query = query.filter(FollowUp.assigned_user_id == current_user.id)
+    elif role == "REGIONAL_MANAGER":
+        scoped_institutions = apply_geographic_scope(
+            db.query(Institution), Institution, db, current_user
+        ).with_entities(Institution.id).subquery()
+        scoped_leads = db.query(Lead.id).filter(Lead.institution_id.in_(scoped_institutions))
+        query = query.filter(or_(
+            FollowUp.institution_id.in_(scoped_institutions),
+            FollowUp.lead_id.in_(scoped_leads),
+        ))
 
-    now = datetime.now(timezone.utc)
-    today_start = datetime.combine(date.today(), time.min, tzinfo=timezone.utc)
+    now = datetime.now(CRM_TIMEZONE)
 
     pending = query.filter(FollowUp.follow_up_status == "SCHEDULED").count()
     completed = query.filter(FollowUp.follow_up_status == "COMPLETED").count()
@@ -282,7 +371,7 @@ def get_follow_up_statistics(db: Session, current_user: User, role: str) -> dict
     upcoming = query.filter(
         FollowUp.follow_up_status == "SCHEDULED",
         FollowUp.next_follow_up_date.isnot(None),
-        FollowUp.next_follow_up_date >= today_start,
+        FollowUp.next_follow_up_date >= now,
     ).count()
     overdue = query.filter(
         FollowUp.follow_up_status == "SCHEDULED",
@@ -437,11 +526,27 @@ def get_upcoming_follow_up_records(
     ).filter(
         FollowUp.follow_up_status == "SCHEDULED",
         FollowUp.next_follow_up_date.isnot(None),
-        FollowUp.next_follow_up_date >= datetime.now(timezone.utc),
+        FollowUp.next_follow_up_date >= datetime.now(CRM_TIMEZONE),
     )
 
     if role == EMPLOYEE_ROLE:
         query = query.filter(FollowUp.assigned_user_id == current_user.id)
+    elif role == "REGIONAL_MANAGER":
+        # A follow-up may be linked directly to an institution or indirectly
+        # through a lead. Restrict both paths to the manager's assigned region.
+        scoped_institution_ids = (
+            apply_geographic_scope(
+                db.query(Institution), Institution, db, current_user
+            )
+            .with_entities(Institution.id)
+            .subquery()
+        )
+        query = query.outerjoin(Lead, FollowUp.lead_id == Lead.id).filter(
+            or_(
+                FollowUp.institution_id.in_(scoped_institution_ids),
+                Lead.institution_id.in_(scoped_institution_ids),
+            )
+        )
 
     records = (
         query.order_by(FollowUp.next_follow_up_date.asc(), FollowUp.id.asc())
@@ -484,7 +589,7 @@ def get_dashboard_summary(db: Session, current_user: User) -> dict:
     statistics = {}
 
     if role == ADMIN_ROLE:
-        statistics["institutions"] = get_institution_statistics(db)
+        statistics["institutions"] = get_institution_statistics(db, current_user)
         statistics["leads"] = get_lead_statistics(db, current_user, role)
         statistics["collaborations"] = get_collaboration_statistics(db)
         statistics["trainers"] = get_trainer_statistics(db)
@@ -493,7 +598,7 @@ def get_dashboard_summary(db: Session, current_user: User) -> dict:
         statistics["users"] = get_user_statistics(db)
 
     elif role == MANAGEMENT_ROLE:
-        statistics["institutions"] = get_institution_statistics(db)
+        statistics["institutions"] = get_institution_statistics(db, current_user)
         statistics["leads"] = get_lead_statistics(db, current_user, role)
         statistics["collaborations"] = get_collaboration_statistics(db)
         statistics["trainers"] = get_trainer_statistics(db)
@@ -501,13 +606,22 @@ def get_dashboard_summary(db: Session, current_user: User) -> dict:
         statistics["follow_ups"] = get_follow_up_statistics(db, current_user, role)
         statistics["management"] = get_management_statistics(db, current_user)
 
+    elif role == "REGIONAL_MANAGER":
+        statistics["institutions"] = get_institution_statistics(db, current_user)
+        statistics["leads"] = get_lead_statistics(db, current_user, role)
+        # Collaboration counts are derived from geographically scoped institutions.
+        statistics["collaborations"] = get_collaboration_statistics(db, current_user)
+        statistics["trainers"] = get_trainer_statistics(db, current_user)
+        statistics["training"] = get_training_statistics(db, current_user, role)
+        statistics["follow_ups"] = get_follow_up_statistics(db, current_user, role)
+
     elif role == EMPLOYEE_ROLE:
         statistics["institutions"] = get_employee_institution_statistics(db, current_user)
         statistics["leads"] = get_lead_statistics(db, current_user, role)
         statistics["follow_ups"] = get_follow_up_statistics(db, current_user, role)
 
     elif role == TRAINER_COORDINATOR_ROLE:
-        statistics["institutions"] = get_institution_statistics(db)
+        statistics["institutions"] = get_institution_statistics(db, current_user)
         statistics["collaborations"] = get_collaboration_statistics(db)
         statistics["trainers"] = get_trainer_statistics(db)
         statistics["training"] = get_training_statistics(db, current_user, role)

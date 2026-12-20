@@ -23,6 +23,11 @@ DayOfWeek = Literal[
     "SATURDAY",
     "SUNDAY",
 ]
+AvailabilityStatus = Literal[
+    "AVAILABLE",
+    "PARTIALLY_AVAILABLE",
+    "UNAVAILABLE",
+]
 
 
 # ============================================================
@@ -41,6 +46,10 @@ class TrainerAvailabilityBase(BaseModel):
     end_time: time
 
     is_available: bool = True
+    availability_status: AvailabilityStatus = "AVAILABLE"
+    preferred_location: Optional[str] = Field(default=None, max_length=200)
+    willing_to_travel: bool = False
+    available_regions: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def validate_time_range(self):
@@ -50,6 +59,14 @@ class TrainerAvailabilityBase(BaseModel):
                 "Start time must be earlier than end time."
             )
 
+        return self
+
+    @model_validator(mode="after")
+    def validate_status(self):
+        if self.availability_status == "UNAVAILABLE":
+            self.is_available = False
+        elif self.availability_status in {"AVAILABLE", "PARTIALLY_AVAILABLE"}:
+            self.is_available = True
         return self
 
 
@@ -87,6 +104,10 @@ class TrainerAvailabilityUpdate(BaseModel):
     end_time: Optional[time] = None
 
     is_available: Optional[bool] = None
+    availability_status: Optional[AvailabilityStatus] = None
+    preferred_location: Optional[str] = Field(default=None, max_length=200)
+    willing_to_travel: Optional[bool] = None
+    available_regions: Optional[list[str]] = None
 
     @model_validator(mode="after")
     def validate_time_range(self):
@@ -102,6 +123,14 @@ class TrainerAvailabilityUpdate(BaseModel):
 
         return self
 
+    @model_validator(mode="after")
+    def validate_status(self):
+        if self.availability_status == "UNAVAILABLE":
+            self.is_available = False
+        elif self.availability_status in {"AVAILABLE", "PARTIALLY_AVAILABLE"}:
+            self.is_available = True
+        return self
+
 
 # ============================================================
 # TRAINER AVAILABILITY STATUS UPDATE SCHEMA
@@ -113,6 +142,10 @@ class TrainerAvailabilityStatusUpdate(BaseModel):
     """
 
     is_available: bool
+    availability_status: str
+    preferred_location: Optional[str] = None
+    willing_to_travel: bool
+    available_regions: list[str]
 
 
 # ============================================================
@@ -137,6 +170,10 @@ class TrainerAvailabilityResponse(BaseModel):
     end_time: time
 
     is_available: bool
+    availability_status: str
+    preferred_location: Optional[str] = None
+    willing_to_travel: bool
+    available_regions: list[str]
 
     created_at: datetime
 
@@ -174,3 +211,4 @@ class TrainerAvailabilityFilter(BaseModel):
     day_of_week: Optional[DayOfWeek] = None
 
     is_available: Optional[bool] = None
+    availability_status: Optional[AvailabilityStatus] = None

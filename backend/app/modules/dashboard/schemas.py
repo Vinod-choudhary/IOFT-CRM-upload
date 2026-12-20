@@ -64,7 +64,7 @@ class DashboardStatistics(BaseModel):
 
     collaborations: dict[str, int] | None = None
 
-    trainers: dict[str, int] | None = None
+    trainers: dict[str, int | dict[str, int]] | None = None
 
     training: dict[str, int] | None = None
 

@@ -21,6 +21,7 @@ router = APIRouter(
 READ_ROLES = (
     "ADMIN",
     "MANAGEMENT",
+    "REGIONAL_MANAGER",
     "EMPLOYEE",
     "TRAINER_COORDINATOR",
 )
@@ -28,6 +29,7 @@ READ_ROLES = (
 WRITE_ROLES = (
     "ADMIN",
     "MANAGEMENT",
+    "REGIONAL_MANAGER",
     "EMPLOYEE",
 )
 

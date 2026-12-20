@@ -15,6 +15,7 @@ from app.modules.collaborations.college_engagement import CollegeEngagement
 from app.modules.leads.lead import Lead
 from app.modules.training.training_program import TrainingProgram
 from app.modules.audit.service import audit_service
+from app.core.geographic_access import apply_geographic_scope, ensure_geographic_access, ensure_location_access
 
 
 logger = logging.getLogger(__name__)
@@ -140,9 +141,12 @@ def get_institution_or_404(
 def get_institution(
     db: Session,
     institution_id: int,
+    current_user=None,
 ) -> Institution:
 
-    return get_institution_or_404(db, institution_id)
+    institution = get_institution_or_404(db, institution_id)
+    ensure_geographic_access(db, Institution, institution, current_user)
+    return institution
 
 
 # ============================================================
@@ -313,6 +317,11 @@ def create_institution(
     institution_data["is_active"] = True
     institution_data["created_by_id"] = current_user.id
 
+    ensure_location_access(
+        db, current_user, country=institution_data.get("country"),
+        state=institution_data.get("state"), district=institution_data.get("district"),
+        city=institution_data.get("city"),
+    )
     institution = Institution(**institution_data)
 
     try:
@@ -415,9 +424,11 @@ def list_institutions(
     assigned_employee_id: int | None = None,
     sort_by: str = "created_at",
     sort_order: str = "desc",
+    current_user=None,
 ) -> dict:
 
     query = db.query(Institution)
+    query = apply_geographic_scope(query, Institution, db, current_user)
 
     if institution_type:
 
@@ -601,6 +612,7 @@ def update_institution(
     current_user,
 ) -> Institution:
     institution = get_institution_or_404(db, institution_id)
+    ensure_geographic_access(db, Institution, institution, current_user)
 
     updates = data.model_dump(exclude_unset=True)
     if not updates:
@@ -625,6 +637,13 @@ def update_institution(
     new_name = normalize_name(updates.get("name", institution.name))
     new_type = updates.get("institution_type", institution.institution_type)
     new_city = normalize_city(updates.get("city", institution.city))
+    ensure_location_access(
+        db, current_user,
+        country=updates.get("country", institution.country),
+        state=updates.get("state", institution.state),
+        district=updates.get("district", institution.district),
+        city=new_city,
+    )
 
     validate_institution_type_change(db, institution, new_type)
 

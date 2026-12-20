@@ -60,6 +60,7 @@ from app.modules.training.trainer_assignment import (
 from app.modules.audit.models import AuditLog
 
 from app.modules.dashboard import service as dashboard_service
+from app.core.geographic_access import apply_geographic_scope
 
 
 # =============================================================
@@ -71,6 +72,7 @@ MANAGEMENT_ROLE = "MANAGEMENT"
 EMPLOYEE_ROLE = "EMPLOYEE"
 TRAINER_COORDINATOR_ROLE = "TRAINER_COORDINATOR"
 TRAINER_ROLE = "TRAINER"
+REGIONAL_MANAGER_ROLE = "REGIONAL_MANAGER"
 
 
 # =============================================================
@@ -94,6 +96,19 @@ REPORT_ACCESS = {
     },
 
     MANAGEMENT_ROLE: {
+        "institutions",
+        "leads",
+        "trainers",
+        "training",
+        "batches",
+        "sessions",
+        "assignments",
+        "collaborations",
+        "follow_ups",
+        "activities",
+    },
+
+    REGIONAL_MANAGER_ROLE: {
         "institutions",
         "leads",
         "trainers",
@@ -189,7 +204,7 @@ def get_reports_summary(
     if "institutions" in allowed_reports:
 
         statistics["institutions"] = (
-            dashboard_service.get_institution_statistics(db)
+            dashboard_service.get_institution_statistics(db, current_user)
         )
 
     if "leads" in allowed_reports:
@@ -205,7 +220,7 @@ def get_reports_summary(
     if "trainers" in allowed_reports:
 
         statistics["trainers"] = (
-            dashboard_service.get_trainer_statistics(db)
+            dashboard_service.get_trainer_statistics(db, current_user)
         )
 
     if "training" in allowed_reports:
@@ -221,7 +236,7 @@ def get_reports_summary(
     if "collaborations" in allowed_reports:
 
         statistics["collaborations"] = (
-            dashboard_service.get_collaboration_statistics(db)
+            dashboard_service.get_collaboration_statistics(db, current_user)
         )
 
     if "follow_ups" in allowed_reports:
@@ -508,6 +523,7 @@ def serialize_user(record: User) -> dict:
 
 def get_collaboration_records(
     db: Session,
+    current_user: User,
     start_date: date | None,
     end_date: date | None,
     status: str | None,
@@ -518,6 +534,10 @@ def get_collaboration_records(
     school_query = db.query(SchoolPartnership)
 
     college_query = db.query(CollegeEngagement)
+    if get_user_role(current_user) == "REGIONAL_MANAGER":
+        scoped_institutions = apply_geographic_scope(db.query(Institution), Institution, db, current_user).with_entities(Institution.id).subquery()
+        school_query = school_query.filter(SchoolPartnership.institution_id.in_(scoped_institutions))
+        college_query = college_query.filter(CollegeEngagement.institution_id.in_(scoped_institutions))
 
     if start_date:
         school_query = school_query.filter(
@@ -637,7 +657,7 @@ def get_detailed_report(
 
     if report_type == "institutions":
 
-        query = db.query(Institution)
+        query = apply_geographic_scope(db.query(Institution), Institution, db, current_user)
 
         query = apply_date_filter(
             query,
@@ -679,6 +699,10 @@ def get_detailed_report(
 
         query = db.query(Lead)
 
+        if role == "REGIONAL_MANAGER":
+            scoped_institutions = apply_geographic_scope(db.query(Institution), Institution, db, current_user).with_entities(Institution.id).subquery()
+            query = query.filter(Lead.institution_id.in_(scoped_institutions))
+
         if role == EMPLOYEE_ROLE:
             query = query.filter(
                 Lead.assigned_employee_id == current_user.id
@@ -717,6 +741,7 @@ def get_detailed_report(
             selectinload(Trainer.skills),
             selectinload(Trainer.availability),
         )
+        query = apply_geographic_scope(query, Trainer, db, current_user)
 
         query = apply_date_filter(
             query,
@@ -758,6 +783,9 @@ def get_detailed_report(
     elif report_type == "training":
 
         query = db.query(TrainingProgram)
+        if role == "REGIONAL_MANAGER":
+            scoped_institutions = apply_geographic_scope(db.query(Institution), Institution, db, current_user).with_entities(Institution.id).subquery()
+            query = query.filter(TrainingProgram.institution_id.in_(scoped_institutions))
 
         if role == TRAINER_ROLE:
 
@@ -817,6 +845,9 @@ def get_detailed_report(
     elif report_type == "batches":
 
         query = db.query(Batch)
+        if role == "REGIONAL_MANAGER":
+            scoped_programs = db.query(TrainingProgram.id).filter(TrainingProgram.institution_id.in_(apply_geographic_scope(db.query(Institution), Institution, db, current_user).with_entities(Institution.id).subquery()))
+            query = query.filter(Batch.training_program_id.in_(scoped_programs))
 
         if role == TRAINER_ROLE:
 
@@ -870,6 +901,9 @@ def get_detailed_report(
     elif report_type == "sessions":
 
         query = db.query(TrainingSession)
+        if role == "REGIONAL_MANAGER":
+            scoped_batches = db.query(Batch.id).filter(Batch.training_program_id.in_(db.query(TrainingProgram.id).filter(TrainingProgram.institution_id.in_(apply_geographic_scope(db.query(Institution), Institution, db, current_user).with_entities(Institution.id).subquery()))))
+            query = query.filter(TrainingSession.batch_id.in_(scoped_batches))
 
         if role == TRAINER_ROLE:
 
@@ -923,6 +957,24 @@ def get_detailed_report(
     elif report_type == "assignments":
 
         query = db.query(TrainerAssignment)
+        if role == "REGIONAL_MANAGER":
+            scoped_institutions = apply_geographic_scope(
+                db.query(Institution), Institution, db, current_user
+            ).with_entities(Institution.id).subquery()
+            scoped_programs = db.query(TrainingProgram.id).filter(
+                TrainingProgram.institution_id.in_(scoped_institutions)
+            )
+            scoped_batches = db.query(Batch.id).filter(
+                Batch.training_program_id.in_(scoped_programs)
+            )
+            scoped_sessions = db.query(TrainingSession.id).filter(
+                TrainingSession.batch_id.in_(scoped_batches)
+            )
+            query = query.filter(or_(
+                TrainerAssignment.training_program_id.in_(scoped_programs),
+                TrainerAssignment.batch_id.in_(scoped_batches),
+                TrainerAssignment.training_session_id.in_(scoped_sessions),
+            ))
 
         if role == TRAINER_ROLE:
 
@@ -960,6 +1012,7 @@ def get_detailed_report(
 
         total, data = get_collaboration_records(
             db=db,
+            current_user=current_user,
             start_date=start_date,
             end_date=end_date,
             status=status,
@@ -974,6 +1027,9 @@ def get_detailed_report(
     elif report_type == "follow_ups":
 
         query = db.query(FollowUp)
+        if role == "REGIONAL_MANAGER":
+            scoped_institutions = apply_geographic_scope(db.query(Institution), Institution, db, current_user).with_entities(Institution.id).subquery()
+            query = query.filter(or_(FollowUp.institution_id.in_(scoped_institutions), FollowUp.lead_id.in_(db.query(Lead.id).filter(Lead.institution_id.in_(scoped_institutions)))) )
 
         if role == EMPLOYEE_ROLE:
 

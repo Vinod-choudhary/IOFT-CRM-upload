@@ -45,6 +45,7 @@ class TrainerSkillBase(BaseModel):
     """
 
     skill_name: SkillName
+    technical_domain: Optional[str] = Field(default=None, min_length=2, max_length=150)
 
     proficiency_level: Optional[ProficiencyLevel] = None
 
@@ -77,6 +78,7 @@ class TrainerSkillUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     skill_name: Optional[SkillName] = None
+    technical_domain: Optional[str] = Field(default=None, min_length=2, max_length=150)
 
     proficiency_level: Optional[ProficiencyLevel] = None
 
@@ -97,6 +99,7 @@ class TrainerSkillResponse(BaseModel):
     trainer_id: int
 
     skill_name: str
+    technical_domain: Optional[str] = None
 
     proficiency_level: Optional[str] = None
 

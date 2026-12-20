@@ -52,6 +52,7 @@ READ_ROLES = (
     "ADMIN",
     "MANAGEMENT",
     "EMPLOYEE",
+    "REGIONAL_MANAGER",
     "TRAINER_COORDINATOR",
     "TRAINER",
 )
@@ -60,6 +61,7 @@ WRITE_ROLES = (
     "ADMIN",
     "MANAGEMENT",
     "EMPLOYEE",
+    "REGIONAL_MANAGER",
 )
 
 MANAGE_STATUS_ROLES = (
@@ -172,6 +174,7 @@ def get_institutions(
         assigned_employee_id=assigned_employee_id,
         sort_by=sort_by,
         sort_order=sort_order,
+        current_user=current_user,
     )
 
 
@@ -192,6 +195,7 @@ def get_institution(
     return institution_service.get_institution(
         db=db,
         institution_id=institution_id,
+        current_user=current_user,
     )
 
 

@@ -40,6 +40,7 @@ class TrainerSkill(Base):
         String(150),
         nullable=False,
     )
+    technical_domain: Mapped[str | None] = mapped_column(String(150), nullable=True)
 
     proficiency_level: Mapped[str | None] = mapped_column(
         String(50),

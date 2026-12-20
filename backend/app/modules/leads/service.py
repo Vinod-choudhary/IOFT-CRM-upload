@@ -1,5 +1,8 @@
+from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
+
 from sqlalchemy.orm import Session
-from sqlalchemy import or_
+from sqlalchemy import or_, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from fastapi import HTTPException, status
 
@@ -7,6 +10,7 @@ from app.modules.leads.lead import Lead
 from app.database.models import User
 from app.modules.institutions.institution import Institution
 from app.modules.audit.service import AuditService as audit_service
+from app.core.geographic_access import apply_geographic_scope, ensure_geographic_access
 
 
 def _lead_snapshot(lead: Lead) -> dict:
@@ -105,6 +109,10 @@ def _ensure_lead_access(lead: Lead, current_user: User | None, *, write: bool = 
 
     if role in {"ADMIN", "MANAGEMENT"}:
         return
+    if role == "REGIONAL_MANAGER":
+        if lead.institution_id is None:
+            raise HTTPException(status_code=404, detail="Lead not found.")
+        return
 
     if role == "EMPLOYEE":
         if lead.assigned_employee_id != current_user.id:
@@ -130,6 +138,13 @@ def get_lead_or_404(
         raise HTTPException(status_code=404, detail="Lead not found.")
 
     _ensure_lead_access(lead, current_user, write=write)
+    if _role_name(current_user) == "REGIONAL_MANAGER":
+        if lead.institution_id is None:
+            raise HTTPException(status_code=404, detail="Lead not found.")
+        institution = db.query(Institution).filter(Institution.id == lead.institution_id).first()
+        if institution is None:
+            raise HTTPException(status_code=404, detail="Lead not found.")
+        ensure_geographic_access(db, Institution, institution, current_user)
     return lead
 
 
@@ -141,6 +156,27 @@ def check_duplicate_lead(
     email: str | None,
     exclude_id: int | None = None
 ):
+    if db.bind is not None and db.bind.dialect.name == "postgresql":
+        lock_keys = []
+        if email:
+            lock_keys.append(
+                f"lead-email:{category}:{email.strip().casefold()}"
+            )
+        if institution_id is not None:
+            lock_keys.append(
+                f"lead-institution:{category}:{institution_id}"
+            )
+        elif institution_name:
+            lock_keys.append(
+                f"lead-name:{category}:{institution_name.strip().casefold()}"
+            )
+
+        for lock_key in sorted(set(lock_keys)):
+            db.execute(
+                text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+                {"lock_key": lock_key},
+            )
+
     query = db.query(Lead).filter(
         Lead.institution_category == category,
         Lead.lead_status != "LOST"
@@ -174,6 +210,25 @@ def check_duplicate_lead(
 def create_lead(db: Session, data, current_user: User):
     payload = data.model_dump()
     validate_institution(db, payload.get("institution_id"), payload["institution_category"])
+    if _role_name(current_user) == "EMPLOYEE":
+        if payload.get("institution_id") is None:
+            raise HTTPException(status_code=422, detail="Employees must link leads to an institution assigned to them.")
+        employee_institution = db.query(Institution).filter(
+            Institution.id == payload["institution_id"],
+            Institution.assigned_employee_id == current_user.id,
+        ).first()
+        if employee_institution is None:
+            raise HTTPException(status_code=404, detail="Institution not found.")
+        if payload.get("assigned_employee_id") not in (None, current_user.id):
+            raise HTTPException(status_code=403, detail="Employees cannot assign leads to another employee.")
+        payload["assigned_employee_id"] = current_user.id
+    if _role_name(current_user) == "REGIONAL_MANAGER":
+        if payload.get("institution_id") is None:
+            raise HTTPException(status_code=422, detail="Regional Managers must link a lead to an institution within their assigned region.")
+        linked_institution = db.query(Institution).filter(Institution.id == payload["institution_id"]).first()
+        if linked_institution is None:
+            raise HTTPException(status_code=404, detail="Institution not found.")
+        ensure_geographic_access(db, Institution, linked_institution, current_user)
     validate_employee(db, payload.get("assigned_employee_id"))
     check_duplicate_lead(db, payload.get("institution_id"), payload.get("institution_name"), payload["institution_category"], str(payload["email"]) if payload.get("email") else None)
     payload["created_by_id"] = current_user.id
@@ -206,10 +261,32 @@ def list_leads(
     institution_id: int | None = None,
     lead_source: str | None = None,
     search: str | None = None,
+    created_from: date | None = None,
+    created_to: date | None = None,
+    next_follow_up_from: date | None = None,
+    next_follow_up_to: date | None = None,
     current_user: User | None = None,
 ):
+    if created_from is not None and created_to is not None and created_from > created_to:
+        raise HTTPException(
+            status_code=422,
+            detail="created_from cannot be later than created_to.",
+        )
+    if (
+        next_follow_up_from is not None
+        and next_follow_up_to is not None
+        and next_follow_up_from > next_follow_up_to
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="next_follow_up_from cannot be later than next_follow_up_to.",
+        )
+
     query = db.query(Lead)
 
+    if current_user is not None and _role_name(current_user) == "REGIONAL_MANAGER":
+        query = query.join(Institution, Lead.institution_id == Institution.id)
+        query = apply_geographic_scope(query, Institution, db, current_user)
     if current_user is not None and _role_name(current_user) == "EMPLOYEE":
         query = query.filter(Lead.assigned_employee_id == current_user.id)
 
@@ -224,12 +301,12 @@ def list_leads(
     if priority:
         query = query.filter(Lead.priority == priority)
 
-    if assigned_employee_id:
+    if assigned_employee_id is not None:
         query = query.filter(
             Lead.assigned_employee_id == assigned_employee_id
         )
 
-    if institution_id:
+    if institution_id is not None:
         query = query.filter(Lead.institution_id == institution_id)
 
     if lead_source:
@@ -249,10 +326,32 @@ def list_leads(
             )
         )
 
+    if created_from is not None:
+        start = datetime.combine(
+            created_from,
+            time.min,
+            tzinfo=ZoneInfo("Asia/Kolkata"),
+        ).astimezone(timezone.utc)
+        query = query.filter(Lead.created_at >= start)
+
+    if created_to is not None:
+        end_exclusive = datetime.combine(
+            created_to + timedelta(days=1),
+            time.min,
+            tzinfo=ZoneInfo("Asia/Kolkata"),
+        ).astimezone(timezone.utc)
+        query = query.filter(Lead.created_at < end_exclusive)
+
+    if next_follow_up_from is not None:
+        query = query.filter(Lead.next_follow_up_date >= next_follow_up_from)
+
+    if next_follow_up_to is not None:
+        query = query.filter(Lead.next_follow_up_date <= next_follow_up_to)
+
     total = query.count()
 
     leads = (
-        query.order_by(Lead.created_at.desc())
+        query.order_by(Lead.created_at.desc(), Lead.id.desc())
         .offset(skip)
         .limit(limit)
         .all()
@@ -280,16 +379,50 @@ def update_lead(db: Session, lead_id: int, data, current_user: User):
         raise HTTPException(status_code=400, detail="Converted leads cannot be edited.")
     old_snapshot = _lead_snapshot(lead)
     updates = data.model_dump(exclude_unset=True)
+    if _role_name(current_user) == "EMPLOYEE":
+        protected_fields = {"institution_id", "institution_name", "assigned_employee_id"}
+        if protected_fields.intersection(updates):
+            raise HTTPException(status_code=403, detail="Employees cannot change a lead's institution or assignment.")
     merged_category = updates.get("institution_category", lead.institution_category)
     merged_institution_id = updates.get("institution_id", lead.institution_id)
     merged_institution_name = updates.get("institution_name", lead.institution_name)
     if merged_institution_id is None and not merged_institution_name:
         raise HTTPException(status_code=400, detail="A lead must reference an institution or institution name.")
     validate_institution(db, merged_institution_id, merged_category)
+    if _role_name(current_user) == "EMPLOYEE":
+        if merged_institution_id is None:
+            raise HTTPException(status_code=422, detail="Employees must keep leads linked to an assigned institution.")
+        employee_institution = db.query(Institution).filter(
+            Institution.id == merged_institution_id,
+            Institution.assigned_employee_id == current_user.id,
+        ).first()
+        if employee_institution is None:
+            raise HTTPException(status_code=404, detail="Institution not found.")
+    if _role_name(current_user) == "REGIONAL_MANAGER":
+        if merged_institution_id is None:
+            raise HTTPException(status_code=422, detail="Regional Managers must keep leads linked to an institution within their assigned region.")
+        linked_institution = db.query(Institution).filter(Institution.id == merged_institution_id).first()
+        if linked_institution is None:
+            raise HTTPException(status_code=404, detail="Institution not found.")
+        ensure_geographic_access(db, Institution, linked_institution, current_user)
     if "assigned_employee_id" in updates:
         validate_employee(db, updates["assigned_employee_id"])
-    if "email" in updates and updates["email"]:
-        check_duplicate_lead(db, merged_institution_id, merged_institution_name, merged_category, str(updates["email"]), exclude_id=lead.id)
+    identity_fields = {
+        "email",
+        "institution_id",
+        "institution_name",
+        "institution_category",
+    }
+    if identity_fields.intersection(updates):
+        merged_email = updates.get("email", lead.email)
+        check_duplicate_lead(
+            db,
+            merged_institution_id,
+            merged_institution_name,
+            merged_category,
+            str(merged_email) if merged_email else None,
+            exclude_id=lead.id,
+        )
     for field, value in updates.items():
         if field != "lead_status":
             setattr(lead, field, value)
@@ -329,6 +462,15 @@ def update_lead_status(db: Session, lead_id: int, data, current_user: User):
             raise HTTPException(status_code=422, detail="A reason is required when marking a lead as lost.")
     if new_status == "CONVERTED":
         raise HTTPException(status_code=400, detail="Use the dedicated lead conversion workflow.")
+    if new_status == "NEW":
+        check_duplicate_lead(
+            db,
+            lead.institution_id,
+            lead.institution_name,
+            lead.institution_category,
+            lead.email,
+            exclude_id=lead.id,
+        )
     old_values = {
         "lead_status": current_status,
         "lost_reason": old_lost_reason,
@@ -351,6 +493,8 @@ def update_lead_status(db: Session, lead_id: int, data, current_user: User):
 
 
 def assign_lead(db: Session, lead_id: int, employee_id: int, current_user: User):
+    if _role_name(current_user) not in {"ADMIN", "MANAGEMENT", "REGIONAL_MANAGER"}:
+        raise HTTPException(status_code=403, detail="You cannot reassign leads.")
     lead = get_lead_or_404(db, lead_id, current_user, write=True)
     if lead.lead_status in {"CONVERTED", "LOST"}:
         raise HTTPException(status_code=400, detail="Cannot assign a converted or lost lead.")

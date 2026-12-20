@@ -75,10 +75,11 @@ class TrainingProgramBase(BaseModel):
 
     program_category: Optional[ProgramCategory] = None
 
-    institution_id: Optional[int] = Field(
-        default=None,
-        gt=0,
-    )
+    institution_id: Optional[int] = Field(default=None, gt=0)
+
+    school_partnership_academic_year_id: Optional[int] = Field(default=None, gt=0)
+
+    college_engagement_id: Optional[int] = Field(default=None, gt=0)
 
     start_date: Optional[date] = None
 
@@ -138,10 +139,11 @@ class TrainingProgramUpdate(BaseModel):
 
     program_category: Optional[ProgramCategory] = None
 
-    institution_id: Optional[int] = Field(
-        default=None,
-        gt=0,
-    )
+    institution_id: Optional[int] = Field(default=None, gt=0)
+
+    school_partnership_academic_year_id: Optional[int] = Field(default=None, gt=0)
+
+    college_engagement_id: Optional[int] = Field(default=None, gt=0)
 
     start_date: Optional[date] = None
 
@@ -199,6 +201,10 @@ class TrainingProgramResponse(BaseModel):
 
     institution_id: Optional[int] = None
 
+    school_partnership_academic_year_id: Optional[int] = None
+
+    college_engagement_id: Optional[int] = None
+
     start_date: Optional[date] = None
 
     end_date: Optional[date] = None
@@ -243,10 +249,11 @@ class TrainingProgramFilter(BaseModel):
 
     program_status: Optional[ProgramStatus] = None
 
-    institution_id: Optional[int] = Field(
-        default=None,
-        gt=0,
-    )
+    institution_id: Optional[int] = Field(default=None, gt=0)
+
+    school_partnership_academic_year_id: Optional[int] = Field(default=None, gt=0)
+
+    college_engagement_id: Optional[int] = Field(default=None, gt=0)
 
     program_category: Optional[str] = Field(
         default=None,

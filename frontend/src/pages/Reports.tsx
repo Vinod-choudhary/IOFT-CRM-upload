@@ -97,40 +97,6 @@ function formatCell(value: unknown): string {
   return textValue;
 }
 
-function downloadCsv(filename: string, records: ReportRecord[]) {
-  if (!records.length) return;
-
-  const columns = Array.from(
-    records.reduce((keys, record) => {
-      Object.keys(record).forEach((key) => keys.add(key));
-      return keys;
-    }, new Set<string>()),
-  );
-
-  const escapeCsv = (value: unknown) => {
-    const text = value === null || value === undefined ? "" : String(value);
-    return `"${text.replaceAll('"', '""')}"`;
-  };
-
-  const rows = [
-    columns.map(escapeCsv).join(","),
-    ...records.map((record) =>
-      columns.map((column) => escapeCsv(record[column])).join(","),
-    ),
-  ];
-
-  const blob = new Blob(["\uFEFF", rows.join("\r\n")], {
-    type: "text/csv;charset=utf-8;",
-  });
-
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.click();
-  URL.revokeObjectURL(url);
-}
-
 export default function Reports() {
   const [availableReports, setAvailableReports] = useState<string[]>([]);
   const [summary, setSummary] = useState<ReportSummary | null>(null);
@@ -252,7 +218,10 @@ export default function Reports() {
     void loadReport();
   };
 
-  const handleExportAll = async () => {
+  const handleExport = async (
+    exportFormat: "csv" | "xlsx" | "pdf",
+    scope: "all" | "page",
+  ) => {
     if (!selectedReport || !reportData?.total) return;
     if (startDate && endDate && startDate > endDate) {
       setError("Start date cannot be later than end date.");
@@ -261,46 +230,52 @@ export default function Reports() {
 
     setExporting(true);
     setError("");
-
     try {
-      const allRecords: ReportRecord[] = [];
-      let totalRecords = reportData.total;
-      const exportPageSize = 500;
-
-      while (allRecords.length < totalRecords) {
-        const response = await api.get<ReportResponse>(
-          `/reports/${selectedReport}`,
-          {
-            params: {
-              start_date: startDate || undefined,
-              end_date: endDate || undefined,
-              status: status || undefined,
-              skip: allRecords.length,
-              limit: exportPageSize,
-            },
+      const response = await api.get<Blob>(
+        `/reports/${selectedReport}/export`,
+        {
+          params: {
+            start_date: startDate || undefined,
+            end_date: endDate || undefined,
+            status: status || undefined,
+            format: exportFormat,
+            scope,
+            skip: scope === "page" ? page * PAGE_SIZE : 0,
+            limit: scope === "page" ? PAGE_SIZE : undefined,
           },
-        );
-
-        totalRecords = response.data.total;
-        allRecords.push(...response.data.records);
-
-        if (
-          response.data.records.length === 0 ||
-          allRecords.length >= totalRecords
-        ) {
-          break;
-        }
-      }
-
-      downloadCsv(
-        `${selectedReport}-${new Date().toISOString().slice(0, 10)}.csv`,
-        allRecords,
+          responseType: "blob",
+        },
       );
+
+      const contentDisposition = response.headers["content-disposition"] as
+        | string
+        | undefined;
+      const filenameMatch = contentDisposition?.match(/filename="?([^";]+)"?/i);
+      const filename = filenameMatch?.[1] ??
+        `${selectedReport}-${new Date().toISOString().slice(0, 10)}.${exportFormat}`;
+      const objectUrl = URL.createObjectURL(response.data);
+      const anchor = document.createElement("a");
+      anchor.href = objectUrl;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(objectUrl);
     } catch (requestError: unknown) {
-      const message =
-        (requestError as { response?: { data?: { detail?: string } } })
-          .response?.data?.detail ??
-        "Unable to export this report.";
+      const responseData = (requestError as {
+        response?: { data?: Blob | { detail?: string } };
+      }).response?.data;
+      let message = "Unable to export this report.";
+      if (responseData instanceof Blob) {
+        try {
+          const parsed = JSON.parse(await responseData.text()) as { detail?: string };
+          message = parsed.detail ?? message;
+        } catch {
+          // Keep the fallback message for non-JSON server responses.
+        }
+      } else if (responseData && typeof responseData === "object" && "detail" in responseData) {
+        message = responseData.detail ?? message;
+      }
       setError(message);
     } finally {
       setExporting(false);
@@ -431,32 +406,61 @@ export default function Reports() {
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                disabled={!records.length}
-                onClick={() =>
-                  downloadCsv(
-                    `${selectedReport || "report"}-${new Date()
-                      .toISOString()
-                      .slice(0, 10)}-page-${page + 1}.csv`,
-                    records,
-                  )
-                }
+                disabled={!records.length || exporting || loadingReport}
+                onClick={() => void handleExport("csv", "page")}
                 className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Download className="h-4 w-4" />
-                Export this page
+                Export page CSV
               </button>
               <button
                 type="button"
                 disabled={!reportData?.total || exporting || loadingReport}
-                onClick={() => void handleExportAll()}
+                onClick={() => void handleExport("csv", "all")}
+                className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Download className="h-4 w-4" />
+                Export full CSV
+              </button>
+              <button
+                type="button"
+                disabled={!records.length || exporting || loadingReport}
+                onClick={() => void handleExport("xlsx", "page")}
+                className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <FileSpreadsheet className="h-4 w-4" />
+                Export page Excel
+              </button>
+              <button
+                type="button"
+                disabled={!records.length || exporting || loadingReport}
+                onClick={() => void handleExport("pdf", "page")}
+                className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Download className="h-4 w-4" />
+                Export page PDF
+              </button>
+              <button
+                type="button"
+                disabled={!reportData?.total || exporting || loadingReport}
+                onClick={() => void handleExport("xlsx", "all")}
                 className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {exporting ? (
                   <RefreshCw className="h-4 w-4 animate-spin" />
                 ) : (
-                  <Download className="h-4 w-4" />
+                  <FileSpreadsheet className="h-4 w-4" />
                 )}
-                {exporting ? "Exporting..." : "Export full report"}
+                {exporting ? "Exporting..." : "Export Excel"}
+              </button>
+              <button
+                type="button"
+                disabled={!reportData?.total || exporting || loadingReport}
+                onClick={() => void handleExport("pdf", "all")}
+                className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Download className="h-4 w-4" />
+                {exporting ? "Exporting..." : "Export PDF"}
               </button>
             </div>
           </div>

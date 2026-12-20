@@ -57,7 +57,7 @@ coverage or an SRS acceptance sign-off.
 | Follow-up creation, history, assignment and validation | Complete | Follow-up service validates lead/institution/contact ownership, dates, status and assigned-user eligibility. |
 | Pipeline stages and transition coverage | Partial | Status transitions are constrained and implemented, but exact SRS stage names and lifecycle are unavailable for comparison. |
 | Lead conversion to institution/collaboration | Complete | Conversion is handled as a transaction and creates/links the category-specific collaboration while preserving lead linkage and audit history. |
-| Trainer profiles, skills, availability, experience, status and details | Complete | Trainer profile, skill, availability and status services and frontend management are present. |
+| Trainer profiles, skills, availability, experience, status and details | Complete | Trainer profile, skill, technical-domain, availability, qualification/certification, document, lifecycle, linked-user, assignment-history and activity services are present with database-backed frontend workflows. |
 | Trainer availability enforced by assignments | Complete | Assignment validation now checks scheduled/ongoing batch sessions against configured weekly availability, including unavailable windows. Unconfigured availability remains non-blocking for compatibility. |
 | Training programs, batches, sessions and assignments | Complete | CRUD/status flows and relationship/date/conflict validation exist. PostgreSQL execution was not verified. |
 | School partnerships, college engagements and academic-year lifecycle | Complete | Collaboration modules support institution links, academic-year filtering and lifecycle/status management. Exact SRS-specific fields remain unverified. |

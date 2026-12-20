@@ -21,6 +21,12 @@ AssignmentStatus = Literal[
     "CANCELLED",
 ]
 
+AssignmentConfirmationStatus = Literal[
+    "PENDING",
+    "ACCEPTED",
+    "REJECTED",
+]
+
 
 # ============================================================
 # REUSABLE VALIDATION TYPES
@@ -213,6 +219,12 @@ class TrainerAssignmentResponse(BaseModel):
 
     assignment_status: str
 
+    confirmation_status: AssignmentConfirmationStatus = "PENDING"
+
+    confirmation_responded_at: Optional[datetime] = None
+
+    confirmation_remarks: Optional[str] = None
+
     remarks: Optional[str] = None
 
     created_by_id: Optional[int] = None
@@ -288,3 +300,10 @@ class TrainerAssignmentFilter(BaseModel):
             )
 
         return self
+
+class TrainerAssignmentConfirmationUpdate(BaseModel):
+    """Trainer response to an assignment invitation."""
+
+    confirmation_status: Literal["ACCEPTED", "REJECTED"]
+
+    confirmation_remarks: Optional[str] = Field(default=None, max_length=2000)

@@ -69,7 +69,31 @@ class User(Base):
         nullable=False
     )
 
+    photo_storage_key: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
+    )
+    photo_mime_type: Mapped[str | None] = mapped_column(
+        String(50),
+        nullable=True,
+    )
+    photo_updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
     role = relationship(
         "Role",
         back_populates="users"
     )
+
+    @property
+    def photo_url(self) -> str | None:
+        if not self.photo_storage_key:
+            return None
+        version = (
+            int(self.photo_updated_at.timestamp() * 1_000_000)
+            if self.photo_updated_at
+            else 0
+        )
+        return f"/profile-photos/users/{self.id}?v={version}"

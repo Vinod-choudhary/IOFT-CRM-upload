@@ -47,7 +47,7 @@ from datetime import datetime, timezone
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-
+from app.modules.notifications.email_dispatcher import run_email_dispatcher
 from app.core.config import settings
 
 
@@ -123,15 +123,45 @@ async def lifespan(app: FastAPI):
 
     app.state.application_name = PROJECT_NAME
     app.state.application_version = PROJECT_VERSION
+
     from app.modules.leads.follow_up_scheduler import (
         run_follow_up_reminder_scheduler,
     )
+    from app.modules.documents.expiry_notifications import (
+        run_document_expiry_scheduler,
+    )
 
+    # Existing follow-up reminder scheduler
     reminder_task = asyncio.create_task(
         run_follow_up_reminder_scheduler(),
         name="follow-up-reminder-scheduler",
     )
+
     app.state.follow_up_reminder_task = reminder_task
+
+    document_expiry_task = asyncio.create_task(
+        run_document_expiry_scheduler(),
+        name="document-expiry-scheduler",
+    )
+    app.state.document_expiry_task = document_expiry_task
+
+    from app.modules.agreements.expiry_scheduler import run_agreement_expiry_scheduler
+    agreement_expiry_task = asyncio.create_task(
+        run_agreement_expiry_scheduler(),
+        name="agreement-expiry-scheduler",
+    )
+    app.state.agreement_expiry_task = agreement_expiry_task
+
+    # Email outbox dispatcher
+    email_dispatcher_task = asyncio.create_task(
+        run_email_dispatcher(),
+        name="email-outbox-dispatcher",
+    )
+
+    app.state.email_dispatcher_task = email_dispatcher_task
+
+    logger.info("Follow-up reminder scheduler started.")
+    logger.info("Email outbox dispatcher started.")
 
     logger.info(
         "Application started successfully. Version: %s",
@@ -142,13 +172,22 @@ async def lifespan(app: FastAPI):
         yield
 
     finally:
-        reminder_task.cancel()
-        try:
-            await reminder_task
-        except asyncio.CancelledError:
-            pass
         logger.info("Shutting down IOFT CRM application.")
 
+        reminder_task.cancel()
+        document_expiry_task.cancel()
+        agreement_expiry_task.cancel()
+        email_dispatcher_task.cancel()
+
+        await asyncio.gather(
+            reminder_task,
+            document_expiry_task,
+            agreement_expiry_task,
+            email_dispatcher_task,
+            return_exceptions=True,
+        )
+
+        logger.info("All background tasks stopped.")
 
 # =============================================================
 # 6. INITIALIZE FASTAPI APPLICATION
@@ -161,11 +200,11 @@ app = FastAPI(
 
     version=PROJECT_VERSION,
 
-    openapi_url=f"{API_PREFIX}/openapi.json",
+    openapi_url=f"{API_PREFIX}/openapi.json" if settings.ENABLE_API_DOCS else None,
 
-    docs_url="/docs",
+    docs_url="/docs" if settings.ENABLE_API_DOCS else None,
 
-    redoc_url="/redoc",
+    redoc_url="/redoc" if settings.ENABLE_API_DOCS else None,
 
     lifespan=lifespan,
 
@@ -278,6 +317,10 @@ from app.modules.institutions.contact_routes import (
     router as contact_router
 )
 
+from app.modules.institutions.import_routes import (
+    router as institution_import_router
+)
+
 
 # -------------------------------------------------------------
 # LEAD MANAGEMENT MODULE
@@ -285,6 +328,10 @@ from app.modules.institutions.contact_routes import (
 
 from app.modules.leads.routes import (
     router as leads_router
+)
+
+from app.modules.leads.import_routes import (
+    router as lead_import_router
 )
 
 
@@ -305,6 +352,14 @@ from app.modules.trainers.routes import (
     router as trainers_router
 )
 
+from app.modules.trainers.import_routes import (
+    router as trainer_import_router
+)
+
+from app.modules.profile_photos.routes import (
+    router as profile_photos_router
+)
+
 
 # -------------------------------------------------------------
 # TRAINING MANAGEMENT MODULE
@@ -312,6 +367,10 @@ from app.modules.trainers.routes import (
 
 from app.modules.training.routes import (
     router as training_router
+)
+
+from app.modules.training.import_routes import (
+    router as training_import_router
 )
 
 
@@ -332,6 +391,10 @@ from app.modules.collaborations.routes import (
     router as collaborations_router
 )
 
+from app.modules.collaborations.import_routes import (
+    router as collaboration_import_router
+)
+
 
 # -------------------------------------------------------------
 # DASHBOARD AND ANALYTICS MODULE
@@ -339,6 +402,15 @@ from app.modules.collaborations.routes import (
 
 from app.modules.dashboard.routes import (
     router as dashboard_router
+)
+
+
+# -------------------------------------------------------------
+# CENTRAL DOCUMENT MANAGEMENT MODULE
+# -------------------------------------------------------------
+
+from app.modules.documents.routes import (
+    router as documents_router
 )
 
 
@@ -376,6 +448,9 @@ from app.modules.search.routes import (
 )
 
 
+from app.modules.agreements.routes import router as agreements_router
+
+
 # =============================================================
 # 10. CENTRAL API ROUTER REGISTRY
 # =============================================================
@@ -404,23 +479,36 @@ API_ROUTERS = [
     # Institution Contacts
     contact_router,
 
+    # Institution CSV Import
+    institution_import_router,
+
     # Lead Management
     leads_router,
+    lead_import_router,
 
     # Lead Follow-up Management
     follow_up_router,
 
     # Trainer Management
     trainers_router,
+    trainer_import_router,
+
+    # Profile Photograph Management
+    profile_photos_router,
 
     # Training Management
     training_router,
+    training_import_router,
 
     # Collaborations Management
     collaborations_router,
+    collaboration_import_router,
 
     # Dashboard and Analytics
     dashboard_router,
+
+    # Central Document Management
+    documents_router,
 
     # Audit and Activity Tracking
     audit_router,
@@ -436,6 +524,9 @@ API_ROUTERS = [
 
     # Global Search
     search_router,
+
+    # Agreement Management
+    agreements_router,
 
 ]
 
@@ -485,9 +576,9 @@ def root():
 
         "api_prefix": API_PREFIX,
 
-        "documentation": "/docs",
+        "documentation": "/docs" if settings.ENABLE_API_DOCS else None,
 
-        "redoc": "/redoc",
+        "redoc": "/redoc" if settings.ENABLE_API_DOCS else None,
 
         "health_check": "/health",
 
@@ -504,23 +595,45 @@ def root():
     summary="Application health check",
 )
 def health_check():
+    """Report application and database readiness.
+
+    A process-only check can return a false healthy result while PostgreSQL
+    is unavailable. This endpoint therefore verifies the configured database
+    connection before reporting the service as ready.
     """
-    Basic application health check.
-    """
+    from sqlalchemy import text
+    from sqlalchemy.exc import SQLAlchemyError
+    from app.database.session import engine
 
-    return {
+    timestamp = datetime.now(timezone.utc).isoformat()
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except SQLAlchemyError:
+        logger.exception("Health check database probe failed.")
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "unhealthy",
+                "application": PROJECT_NAME,
+                "version": PROJECT_VERSION,
+                "database": "unavailable",
+                "timestamp": timestamp,
+            },
+            headers={"Cache-Control": "no-store"},
+        )
 
-        "status": "healthy",
-
-        "application": PROJECT_NAME,
-
-        "version": PROJECT_VERSION,
-
-        "timestamp": datetime.now(
-            timezone.utc
-        ).isoformat(),
-
-    }
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "healthy",
+            "application": PROJECT_NAME,
+            "version": PROJECT_VERSION,
+            "database": "connected",
+            "timestamp": timestamp,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 # =============================================================
@@ -581,7 +694,7 @@ def api_information():
 
         ],
 
-        "documentation": "/redoc",
+        "documentation": "/redoc" if settings.ENABLE_API_DOCS else None,
 
     }
 

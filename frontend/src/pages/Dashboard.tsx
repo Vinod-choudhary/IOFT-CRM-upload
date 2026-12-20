@@ -31,11 +31,18 @@ interface NumberStats {
   [key: string]: number | undefined;
 }
 
+interface TrainerDistribution {
+  [key: string]: number;
+}
+
 interface DashboardStatistics {
   institutions?: NumberStats;
   leads?: NumberStats;
   collaborations?: NumberStats;
-  trainers?: NumberStats;
+  trainers?: NumberStats & {
+    trainers_by_domain?: TrainerDistribution;
+    trainers_by_location?: TrainerDistribution;
+  };
   training?: NumberStats;
   follow_ups?: NumberStats;
   users?: NumberStats;
@@ -61,6 +68,13 @@ interface Metric {
   tone: "blue" | "violet" | "amber" | "green" | "cyan" | "rose";
 }
 
+type QuickAction = {
+  label: string;
+  description: string;
+  path: string;
+  icon: LucideIcon;
+};
+
 const ROLE_CONTENT: Record<string, { title: string; description: string }> = {
   ADMIN: {
     title: "Administrator Dashboard",
@@ -69,6 +83,14 @@ const ROLE_CONTENT: Record<string, { title: string; description: string }> = {
   MANAGEMENT: {
     title: "Management Dashboard",
     description: "Monitor institutional relationships, business performance and training operations.",
+  },
+  REGIONAL_MANAGER: {
+    title: "Regional Manager Dashboard",
+    description: "Review regional institutional activity, opportunities and operational progress.",
+  },
+  INSTITUTIONAL_COORDINATOR: {
+    title: "Institutional Coordinator Dashboard",
+    description: "Coordinate institutional records, relationships and follow-up activity.",
   },
   EMPLOYEE: {
     title: "Employee Dashboard",
@@ -84,10 +106,7 @@ const ROLE_CONTENT: Record<string, { title: string; description: string }> = {
   },
 };
 
-const QUICK_ACTIONS: Record<
-  string,
-  Array<{ label: string; description: string; path: string; icon: LucideIcon }>
-> = {
+const QUICK_ACTIONS: Record<string, QuickAction[]> = {
   ADMIN: [
     { label: "Add Institution", description: "Register a school or college", path: "/institutions", icon: Building2 },
     { label: "Create Lead", description: "Register a potential opportunity", path: "/leads", icon: ClipboardList },
@@ -99,6 +118,14 @@ const QUICK_ACTIONS: Record<
     { label: "Leads", description: "Review lead pipeline", path: "/leads", icon: ClipboardList },
     { label: "Collaborations", description: "Review partnerships and engagements", path: "/collaborations", icon: Handshake },
     { label: "Reports", description: "Review operational reports", path: "/reports", icon: Activity },
+  ],
+  REGIONAL_MANAGER: [
+    { label: "My Profile", description: "View and update your personal profile", path: "/profile", icon: UserCheck },
+    { label: "Settings", description: "Manage your account preferences", path: "/settings", icon: Activity },
+  ],
+  INSTITUTIONAL_COORDINATOR: [
+    { label: "My Profile", description: "View and update your personal profile", path: "/profile", icon: UserCheck },
+    { label: "Settings", description: "Manage your account preferences", path: "/settings", icon: Activity },
   ],
   EMPLOYEE: [
     { label: "My Leads", description: "Manage assigned leads", path: "/leads", icon: ClipboardList },
@@ -225,7 +252,7 @@ export default function Dashboard() {
         setError(
           apiError.response?.data?.detail ||
             apiError.message ||
-            "Unable to load dashboard data. Please try again."
+            "Unable to load dashboard data. Please try again.",
         );
       } finally {
         if (isMounted) setLoading(false);
@@ -240,7 +267,10 @@ export default function Dashboard() {
 
   const stats = data?.statistics;
   const role = normalizeRole(data?.role || user?.role);
-  const content = ROLE_CONTENT[role] || ROLE_CONTENT.EMPLOYEE;
+  const content = ROLE_CONTENT[role] || {
+    title: "CRM Dashboard",
+    description: "Review the CRM information available to your account.",
+  };
   const firstName = user?.full_name?.trim().split(/\s+/)[0] || "there";
   const actions = QUICK_ACTIONS[role] || [];
 
@@ -253,7 +283,7 @@ export default function Dashboard() {
     const followUps = stats?.follow_ups;
     const coordination = stats?.trainer_coordination;
 
-    if (role === "MANAGEMENT" || role === "ADMIN") {
+    if (role === "ADMIN" || role === "MANAGEMENT") {
       const base: Metric[] = [
         { label: "Total Institutions", value: institutions?.total_institutions, helper: "Schools and colleges", icon: Building2, tone: "blue" },
         { label: "Total Schools", value: institutions?.total_schools, helper: "Registered schools", icon: School, tone: "cyan" },
@@ -262,6 +292,9 @@ export default function Dashboard() {
         { label: "Active School Partnerships", value: collaborations?.active_school_partnerships, helper: "Currently active", icon: School, tone: "green" },
         { label: "Active College Engagements", value: collaborations?.active_college_engagements, helper: "Currently active", icon: Handshake, tone: "violet" },
         { label: "Active Trainers", value: trainers?.active_trainers, helper: "Active trainer profiles", icon: Users, tone: "cyan" },
+        { label: "Linked CRM Accounts", value: trainers?.linked_trainers, helper: "Trainer profiles with login access", icon: UserCheck, tone: "green" },
+        { label: "Unlinked Profiles", value: trainers?.unlinked_trainers, helper: "Professional profiles without CRM access", icon: Users, tone: "amber" },
+        { label: "Archived Trainers", value: trainers?.archived_trainers, helper: "Retained for historical access", icon: Activity, tone: "rose" },
         { label: "Active Training Programs", value: training?.active_training_programs, helper: "Programs marked active", icon: BookOpen, tone: "rose" },
       ];
       if (role === "ADMIN") {
@@ -269,6 +302,32 @@ export default function Dashboard() {
         base.push({ label: "Overdue Follow-ups", value: followUps?.overdue_follow_ups, helper: "Scheduled follow-ups past due", icon: CalendarClock, tone: "rose" });
       }
       return base;
+    }
+
+    if (role === "REGIONAL_MANAGER") {
+      return [
+        { label: "Total Institutions", value: institutions?.total_institutions, helper: "Institutions in the available regional dataset", icon: Building2, tone: "blue" },
+        { label: "Total Schools", value: institutions?.total_schools, helper: "Registered schools", icon: School, tone: "cyan" },
+        { label: "Total Colleges", value: institutions?.total_colleges, helper: "Registered colleges", icon: GraduationCap, tone: "violet" },
+        { label: "Total Leads", value: leads?.total_leads, helper: "Opportunities in the available dataset", icon: ClipboardList, tone: "amber" },
+        { label: "Active School Partnerships", value: collaborations?.active_school_partnerships, helper: "Currently active", icon: Handshake, tone: "green" },
+        { label: "Active College Engagements", value: collaborations?.active_college_engagements, helper: "Currently active", icon: Building2, tone: "violet" },
+        { label: "Upcoming Follow-ups", value: followUps?.upcoming_follow_ups, helper: "Scheduled from today onward", icon: CalendarClock, tone: "cyan" },
+        { label: "Overdue Follow-ups", value: followUps?.overdue_follow_ups, helper: "Require attention", icon: ArrowDownRight, tone: "rose" },
+      ];
+    }
+
+    if (role === "INSTITUTIONAL_COORDINATOR") {
+      return [
+        { label: "Total Institutions", value: institutions?.total_institutions, helper: "Institutions available to your account", icon: Building2, tone: "blue" },
+        { label: "Total Schools", value: institutions?.total_schools, helper: "Registered schools", icon: School, tone: "cyan" },
+        { label: "Total Colleges", value: institutions?.total_colleges, helper: "Registered colleges", icon: GraduationCap, tone: "violet" },
+        { label: "Total Leads", value: leads?.total_leads, helper: "Related opportunities available to your account", icon: ClipboardList, tone: "amber" },
+        { label: "Active School Partnerships", value: collaborations?.active_school_partnerships, helper: "Currently active", icon: Handshake, tone: "green" },
+        { label: "Active College Engagements", value: collaborations?.active_college_engagements, helper: "Currently active", icon: Building2, tone: "violet" },
+        { label: "Upcoming Follow-ups", value: followUps?.upcoming_follow_ups, helper: "Scheduled from today onward", icon: CalendarClock, tone: "cyan" },
+        { label: "Overdue Follow-ups", value: followUps?.overdue_follow_ups, helper: "Require attention", icon: ArrowDownRight, tone: "rose" },
+      ];
     }
 
     if (role === "EMPLOYEE") {
@@ -286,6 +345,7 @@ export default function Dashboard() {
       return [
         { label: "Total Trainers", value: trainers?.total_trainers, helper: "Registered trainer profiles", icon: Users, tone: "blue" },
         { label: "Active Trainers", value: coordination?.active_trainers ?? trainers?.active_trainers, helper: "Active trainer profiles", icon: UserCheck, tone: "green" },
+        { label: "Linked CRM Accounts", value: trainers?.linked_trainers, helper: "Trainer profiles with login access", icon: UserCheck, tone: "cyan" },
         { label: "Trainers With Available Slots", value: coordination?.trainers_with_available_slots, helper: "Have at least one available slot", icon: CalendarClock, tone: "cyan" },
         { label: "Trainers With Active Assignments", value: coordination?.trainers_with_active_assignments, helper: "Assigned or in progress", icon: ClipboardList, tone: "violet" },
         { label: "Pending Assignments", value: coordination?.pending_trainer_assignments, helper: "Awaiting assignment progress", icon: Activity, tone: "amber" },
@@ -293,14 +353,18 @@ export default function Dashboard() {
       ];
     }
 
-    return [
-      { label: "My Training Programs", value: training?.total_training_programs, helper: "Programs linked to your assignments", icon: BookOpen, tone: "blue" },
-      { label: "Active Batches", value: training?.active_batches, helper: "Batches linked to your assignments", icon: GraduationCap, tone: "violet" },
-      { label: "Upcoming Sessions", value: training?.upcoming_training_sessions, helper: "Scheduled sessions from today onward", icon: CalendarClock, tone: "green" },
-      { label: "Ongoing Sessions", value: training?.ongoing_training_sessions, helper: "Currently marked ongoing", icon: Activity, tone: "amber" },
-      { label: "Active Assignments", value: training?.active_trainer_assignments, helper: "Assigned or in progress", icon: ClipboardList, tone: "cyan" },
-      { label: "Completed Assignments", value: training?.completed_trainer_assignments, helper: "Marked completed", icon: CheckCircle2, tone: "rose" },
-    ];
+    if (role === "TRAINER") {
+      return [
+        { label: "My Training Programs", value: training?.total_training_programs, helper: "Programs linked to your assignments", icon: BookOpen, tone: "blue" },
+        { label: "Active Batches", value: training?.active_batches, helper: "Batches linked to your assignments", icon: GraduationCap, tone: "violet" },
+        { label: "Upcoming Sessions", value: training?.upcoming_training_sessions, helper: "Scheduled sessions from today onward", icon: CalendarClock, tone: "green" },
+        { label: "Ongoing Sessions", value: training?.ongoing_training_sessions, helper: "Currently marked ongoing", icon: Activity, tone: "amber" },
+        { label: "Active Assignments", value: training?.active_trainer_assignments, helper: "Assigned or in progress", icon: ClipboardList, tone: "cyan" },
+        { label: "Completed Assignments", value: training?.completed_trainer_assignments, helper: "Marked completed", icon: CheckCircle2, tone: "rose" },
+      ];
+    }
+
+    return [];
   }, [stats, role]);
 
   const leadTotal = stats?.leads?.total_leads ?? 0;
@@ -317,6 +381,11 @@ export default function Dashboard() {
     (stats?.training?.active_training_programs ?? 0) +
     (stats?.training?.completed_training_programs ?? 0) +
     (stats?.training?.draft_training_programs ?? 0);
+
+  const showInstitutionalOverview =
+    role === "MANAGEMENT" ||
+    role === "REGIONAL_MANAGER" ||
+    role === "INSTITUTIONAL_COORDINATOR";
 
   return (
     <div className="space-y-7">
@@ -343,7 +412,15 @@ export default function Dashboard() {
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              {role === "EMPLOYEE" ? "My Performance" : role === "TRAINER" ? "My Training Overview" : "Key Performance Indicators"}
+              {role === "EMPLOYEE"
+                ? "My Performance"
+                : role === "TRAINER"
+                  ? "My Training Overview"
+                  : role === "INSTITUTIONAL_COORDINATOR"
+                    ? "Institutional Overview"
+                    : role === "REGIONAL_MANAGER"
+                      ? "Regional Performance"
+                      : "Key Performance Indicators"}
             </h2>
             <p className="mt-1 text-xs text-slate-500">Statistics are calculated from permitted CRM records.</p>
           </div>
@@ -367,8 +444,44 @@ export default function Dashboard() {
           {metrics.map((metric) => (
             <MetricCard key={metric.label} metric={{ ...metric, value: loading ? undefined : metric.value }} />
           ))}
+          {!loading && metrics.length === 0 && (
+            <div className="col-span-full rounded-xl border border-dashed border-slate-300 bg-white p-6 text-sm text-slate-500">
+              No dashboard metrics are configured for this role yet.
+            </div>
+          )}
         </div>
       </section>
+
+      {(role === "ADMIN" || role === "MANAGEMENT") && (
+        <SectionCard title="Trainer distribution" subtitle="Live counts from trainer skills and location records">
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Technical domains</p>
+              <div className="mt-3 space-y-2">
+                {Object.entries(stats?.trainers?.trainers_by_domain || {}).length
+                  ? Object.entries(stats?.trainers?.trainers_by_domain || {}).map(([domain, count]) => (
+                      <div key={domain} className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-sm">
+                        <span className="text-slate-600">{domain}</span><span className="font-semibold text-slate-900">{count}</span>
+                      </div>
+                    ))
+                  : <p className="text-sm text-slate-500">No technical domains recorded.</p>}
+              </div>
+            </div>
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Trainer locations</p>
+              <div className="mt-3 space-y-2">
+                {Object.entries(stats?.trainers?.trainers_by_location || {}).length
+                  ? Object.entries(stats?.trainers?.trainers_by_location || {}).map(([location, count]) => (
+                      <div key={location} className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-sm">
+                        <span className="text-slate-600">{location}</span><span className="font-semibold text-slate-900">{count}</span>
+                      </div>
+                    ))
+                  : <p className="text-sm text-slate-500">No trainer locations recorded.</p>}
+              </div>
+            </div>
+          </div>
+        </SectionCard>
+      )}
 
       {role === "MANAGEMENT" && (
         <>
@@ -393,22 +506,10 @@ export default function Dashboard() {
 
             <SectionCard title="Training operations" subtitle="Program and session status overview">
               <div className="grid grid-cols-2 gap-3">
-                <div className="rounded-lg bg-blue-50 p-4">
-                  <p className="text-xs font-medium text-blue-700">Upcoming sessions</p>
-                  <p className="mt-2 text-2xl font-bold text-blue-900">{loading ? "—" : stats?.management?.upcoming_training_sessions ?? stats?.training?.upcoming_training_sessions ?? 0}</p>
-                </div>
-                <div className="rounded-lg bg-amber-50 p-4">
-                  <p className="text-xs font-medium text-amber-700">Ongoing sessions</p>
-                  <p className="mt-2 text-2xl font-bold text-amber-900">{loading ? "—" : stats?.management?.ongoing_training_sessions ?? stats?.training?.ongoing_training_sessions ?? 0}</p>
-                </div>
-                <div className="rounded-lg bg-emerald-50 p-4">
-                  <p className="text-xs font-medium text-emerald-700">Completed programs</p>
-                  <p className="mt-2 text-2xl font-bold text-emerald-900">{loading ? "—" : stats?.management?.completed_training_programs ?? stats?.training?.completed_training_programs ?? 0}</p>
-                </div>
-                <div className="rounded-lg bg-violet-50 p-4">
-                  <p className="text-xs font-medium text-violet-700">Total batches</p>
-                  <p className="mt-2 text-2xl font-bold text-violet-900">{loading ? "—" : stats?.training?.total_batches ?? 0}</p>
-                </div>
+                <div className="rounded-lg bg-blue-50 p-4"><p className="text-xs font-medium text-blue-700">Upcoming sessions</p><p className="mt-2 text-2xl font-bold text-blue-900">{loading ? "—" : stats?.management?.upcoming_training_sessions ?? stats?.training?.upcoming_training_sessions ?? 0}</p></div>
+                <div className="rounded-lg bg-amber-50 p-4"><p className="text-xs font-medium text-amber-700">Ongoing sessions</p><p className="mt-2 text-2xl font-bold text-amber-900">{loading ? "—" : stats?.management?.ongoing_training_sessions ?? stats?.training?.ongoing_training_sessions ?? 0}</p></div>
+                <div className="rounded-lg bg-emerald-50 p-4"><p className="text-xs font-medium text-emerald-700">Completed programs</p><p className="mt-2 text-2xl font-bold text-emerald-900">{loading ? "—" : stats?.management?.completed_training_programs ?? stats?.training?.completed_training_programs ?? 0}</p></div>
+                <div className="rounded-lg bg-violet-50 p-4"><p className="text-xs font-medium text-violet-700">Total batches</p><p className="mt-2 text-2xl font-bold text-violet-900">{loading ? "—" : stats?.training?.total_batches ?? 0}</p></div>
               </div>
               <div className="mt-5 space-y-4">
                 <ProgressRow label="Active programs" value={loading ? 0 : stats?.training?.active_training_programs ?? 0} total={trainingTotal} tone="bg-blue-600" />
@@ -439,39 +540,48 @@ export default function Dashboard() {
                 </div>
               </div>
               <div className="mt-5 grid grid-cols-2 gap-3">
-                <div className="rounded-lg bg-slate-50 p-3">
-                  <p className="text-xs text-slate-500">Active trainers assigned</p>
-                  <p className="mt-1 text-xl font-bold text-slate-900">{loading ? "—" : stats?.management?.active_trainers_with_assignments ?? 0}</p>
-                </div>
-                <div className="rounded-lg bg-slate-50 p-3">
-                  <p className="text-xs text-slate-500">Active trainers total</p>
-                  <p className="mt-1 text-xl font-bold text-slate-900">{loading ? "—" : stats?.trainers?.active_trainers ?? 0}</p>
-                </div>
+                <div className="rounded-lg bg-slate-50 p-3"><p className="text-xs text-slate-500">Active trainers assigned</p><p className="mt-1 text-xl font-bold text-slate-900">{loading ? "—" : stats?.management?.active_trainers_with_assignments ?? 0}</p></div>
+                <div className="rounded-lg bg-slate-50 p-3"><p className="text-xs text-slate-500">Active trainers total</p><p className="mt-1 text-xl font-bold text-slate-900">{loading ? "—" : stats?.trainers?.active_trainers ?? 0}</p></div>
               </div>
             </SectionCard>
 
             <SectionCard title="Follow-up health" subtitle="Organization-wide follow-up activity">
               <div className="space-y-3">
-                <div className="flex items-center justify-between rounded-lg bg-amber-50 p-3">
-                  <span className="text-sm text-amber-800">Pending follow-ups</span>
-                  <span className="text-lg font-bold text-amber-900">{loading ? "—" : stats?.follow_ups?.pending_follow_ups ?? 0}</span>
-                </div>
-                <div className="flex items-center justify-between rounded-lg bg-blue-50 p-3">
-                  <span className="text-sm text-blue-800">Upcoming follow-ups</span>
-                  <span className="text-lg font-bold text-blue-900">{loading ? "—" : stats?.follow_ups?.upcoming_follow_ups ?? 0}</span>
-                </div>
-                <div className="flex items-center justify-between rounded-lg bg-rose-50 p-3">
-                  <span className="text-sm text-rose-800">Overdue follow-ups</span>
-                  <span className="text-lg font-bold text-rose-900">{loading ? "—" : stats?.follow_ups?.overdue_follow_ups ?? 0}</span>
-                </div>
-                <div className="flex items-center justify-between rounded-lg bg-emerald-50 p-3">
-                  <span className="text-sm text-emerald-800">Completed follow-ups</span>
-                  <span className="text-lg font-bold text-emerald-900">{loading ? "—" : stats?.follow_ups?.completed_follow_ups ?? 0}</span>
-                </div>
+                <div className="flex items-center justify-between rounded-lg bg-amber-50 p-3"><span className="text-sm text-amber-800">Pending follow-ups</span><span className="text-lg font-bold text-amber-900">{loading ? "—" : stats?.follow_ups?.pending_follow_ups ?? 0}</span></div>
+                <div className="flex items-center justify-between rounded-lg bg-blue-50 p-3"><span className="text-sm text-blue-800">Upcoming follow-ups</span><span className="text-lg font-bold text-blue-900">{loading ? "—" : stats?.follow_ups?.upcoming_follow_ups ?? 0}</span></div>
+                <div className="flex items-center justify-between rounded-lg bg-rose-50 p-3"><span className="text-sm text-rose-800">Overdue follow-ups</span><span className="text-lg font-bold text-rose-900">{loading ? "—" : stats?.follow_ups?.overdue_follow_ups ?? 0}</span></div>
+                <div className="flex items-center justify-between rounded-lg bg-emerald-50 p-3"><span className="text-sm text-emerald-800">Completed follow-ups</span><span className="text-lg font-bold text-emerald-900">{loading ? "—" : stats?.follow_ups?.completed_follow_ups ?? 0}</span></div>
               </div>
             </SectionCard>
           </section>
         </>
+      )}
+
+      {showInstitutionalOverview && role !== "MANAGEMENT" && (
+        <section className="grid grid-cols-1 gap-5 xl:grid-cols-2">
+          <SectionCard
+            title={role === "REGIONAL_MANAGER" ? "Regional lead pipeline" : "Institutional lead pipeline"}
+            subtitle="Lead distribution using the statistics returned for your account"
+          >
+            <div className="mb-4">
+              <p className="text-3xl font-bold text-slate-900">{loading ? "—" : leadTotal.toLocaleString("en-IN")}</p>
+              <p className="mt-1 text-xs text-slate-500">Total leads in the available dataset</p>
+            </div>
+            <div className="space-y-4">
+              {leadStages.map((stage) => (
+                <ProgressRow key={stage.label} label={stage.label} value={loading ? 0 : stage.value} total={leadTotal} tone={stage.tone} />
+              ))}
+            </div>
+          </SectionCard>
+          <SectionCard title="Institutional relationship status" subtitle="School partnerships and college engagements">
+            <div className="space-y-4">
+              <ProgressRow label="Active school partnerships" value={loading ? 0 : stats?.collaborations?.active_school_partnerships ?? 0} total={stats?.collaborations?.total_school_partnerships ?? 0} tone="bg-emerald-600" />
+              <ProgressRow label="Paused school partnerships" value={loading ? 0 : stats?.collaborations?.paused_school_partnerships ?? 0} total={stats?.collaborations?.total_school_partnerships ?? 0} tone="bg-amber-500" />
+              <ProgressRow label="Active college engagements" value={loading ? 0 : stats?.collaborations?.active_college_engagements ?? 0} total={stats?.collaborations?.total_college_engagements ?? 0} tone="bg-blue-600" />
+              <ProgressRow label="Completed college engagements" value={loading ? 0 : stats?.collaborations?.completed_college_engagements ?? 0} total={stats?.collaborations?.total_college_engagements ?? 0} tone="bg-violet-600" />
+            </div>
+          </SectionCard>
+        </section>
       )}
 
       {role === "ADMIN" && (

@@ -10,6 +10,10 @@ from app.modules.notifications.schemas import (
     UnreadNotificationCountResponse,
 )
 from app.modules.notifications.service import notification_service
+from app.modules.notifications.preferences_schemas import (
+    NotificationPreferencesResponse,
+    NotificationPreferencesUpdate,
+)
 
 
 router = APIRouter(
@@ -20,6 +24,7 @@ router = APIRouter(
 NOTIFICATION_ROLES = (
     "ADMIN",
     "MANAGEMENT",
+    "REGIONAL_MANAGER",
     "EMPLOYEE",
     "TRAINER_COORDINATOR",
     "TRAINER",
@@ -68,6 +73,35 @@ def get_unread_notification_count(
         "unread_count": notification_service.unread_count(
             db,
             current_user.id,
+        )
+    }
+
+
+@router.get(
+    "/preferences",
+    response_model=NotificationPreferencesResponse,
+    summary="Get current user's notification preferences",
+)
+def get_notification_preferences(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(*NOTIFICATION_ROLES)),
+):
+    return {"preferences": notification_service.get_preferences(db, current_user.id)}
+
+
+@router.put(
+    "/preferences",
+    response_model=NotificationPreferencesResponse,
+    summary="Update current user's in-app notification preferences",
+)
+def update_notification_preferences(
+    payload: NotificationPreferencesUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(*NOTIFICATION_ROLES)),
+):
+    return {
+        "preferences": notification_service.update_preferences(
+            db, current_user.id, payload.preferences
         )
     }
 

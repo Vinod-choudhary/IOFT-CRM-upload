@@ -18,6 +18,8 @@ from app.modules.collaborations.school_partnership_schemas import (
     SchoolPartnershipResponse,
     SchoolPartnershipListResponse,
     SchoolPartnershipFilter,
+    SchoolPartnershipAcademicYearCreate,
+    SchoolPartnershipAcademicYearResponse,
 )
 
 from app.modules.collaborations.college_engagement_schemas import (
@@ -45,13 +47,16 @@ READ_ROLES = (
     "ADMIN",
     "MANAGEMENT",
     "EMPLOYEE",
+    "INSTITUTIONAL_COORDINATOR",
     "TRAINER_COORDINATOR",
+    "REGIONAL_MANAGER",
 )
 
 WRITE_ROLES = (
     "ADMIN",
     "MANAGEMENT",
     "TRAINER_COORDINATOR",
+    "REGIONAL_MANAGER",
 )
 
 
@@ -106,6 +111,7 @@ def get_school_partnerships(
         filters,
         skip,
         limit,
+        current_user,
     )
 
     return {
@@ -114,6 +120,36 @@ def get_school_partnerships(
         "limit": limit,
         "partnerships": partnerships,
     }
+
+
+
+
+@router.post(
+    "/school-partnerships/{partnership_id}/academic-years",
+    response_model=SchoolPartnershipAcademicYearResponse,
+    status_code=201,
+)
+def create_school_partnership_academic_year(
+    partnership_id: int,
+    data: SchoolPartnershipAcademicYearCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(*WRITE_ROLES)),
+):
+    return service.create_school_partnership_academic_year(
+        db, partnership_id, data, current_user
+    )
+
+
+@router.get(
+    "/school-partnerships/{partnership_id}/academic-years",
+    response_model=list[SchoolPartnershipAcademicYearResponse],
+)
+def get_school_partnership_academic_years(
+    partnership_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(*READ_ROLES)),
+):
+    return service.list_school_partnership_academic_years(db, partnership_id, current_user)
 
 
 @router.get(
@@ -128,6 +164,7 @@ def get_school_partnership(
     return service.get_school_partnership(
         db,
         partnership_id,
+        current_user,
     )
 
 
@@ -145,6 +182,7 @@ def update_school_partnership(
         db,
         partnership_id,
         data,
+        current_user,
     )
 
 
@@ -162,6 +200,7 @@ def update_school_partnership_status(
         db,
         partnership_id,
         data.partnership_status,
+        current_user,
     )
 
 
@@ -179,6 +218,7 @@ def update_school_partnership_active_status(
         db,
         partnership_id,
         data.is_active,
+        current_user,
     )
 
 
@@ -235,6 +275,7 @@ def get_college_engagements(
         filters,
         skip,
         limit,
+        current_user,
     )
 
     return {
@@ -257,6 +298,7 @@ def get_college_engagement(
     return service.get_college_engagement(
         db,
         engagement_id,
+        current_user,
     )
 
 
@@ -274,6 +316,7 @@ def update_college_engagement(
         db,
         engagement_id,
         data,
+        current_user,
     )
 
 
@@ -291,6 +334,7 @@ def update_college_engagement_status(
         db,
         engagement_id,
         data.engagement_status,
+        current_user,
     )
 
 
@@ -308,4 +352,5 @@ def update_college_engagement_active_status(
         db,
         engagement_id,
         data.is_active,
+        current_user,
     )

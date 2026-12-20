@@ -81,6 +81,11 @@ class BatchBase(BaseModel):
         gt=0,
     )
 
+    expected_student_count: int = Field(default=0, ge=0)
+
+    actual_student_count: int = Field(default=0, ge=0)
+
+
     batch_status: BatchStatus = "PLANNED"
 
     location: Optional[BatchLocation] = None
@@ -147,6 +152,11 @@ class BatchUpdate(BaseModel):
         gt=0,
     )
 
+    expected_student_count: Optional[int] = Field(default=None, ge=0)
+
+    actual_student_count: Optional[int] = Field(default=None, ge=0)
+
+
     batch_status: Optional[BatchStatus] = None
 
     location: Optional[BatchLocation] = None
@@ -193,6 +203,10 @@ class BatchResponse(BaseModel):
     end_date: Optional[date] = None
 
     capacity: int
+
+    expected_student_count: int = 0
+
+    actual_student_count: int = 0
 
     batch_status: str
 

@@ -1,0 +1,2 @@
+training_program_id,batch_name,batch_code,start_date,end_date,capacity,expected_student_count,actual_student_count,batch_status,location,remarks
+1,Example Batch,BATCH-001,2027-01-10,2027-02-10,30,25,0,PLANNED,Mumbai,Sample row - replace program ID and details

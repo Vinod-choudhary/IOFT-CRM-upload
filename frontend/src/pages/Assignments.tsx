@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import {
   CalendarDays,
@@ -12,8 +12,10 @@ import {
 import api from "../services/api";
 import { getApiErrorMessage } from "../services/apiError";
 import { useAuth } from "../context/AuthContext";
+import { useSearchParams } from "react-router-dom";
 
 type AssignmentStatus = "ASSIGNED" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED";
+type ConfirmationStatus = "PENDING" | "ACCEPTED" | "REJECTED";
 type ProgramStatus = "DRAFT" | "ACTIVE" | "COMPLETED" | "CANCELLED";
 type BatchStatus = "PLANNED" | "ACTIVE" | "COMPLETED" | "CANCELLED";
 type SessionStatus = "SCHEDULED" | "ONGOING" | "COMPLETED" | "CANCELLED";
@@ -28,6 +30,9 @@ interface Assignment {
   start_date: string;
   end_date: string | null;
   assignment_status: AssignmentStatus;
+  confirmation_status: ConfirmationStatus;
+  confirmation_responded_at: string | null;
+  confirmation_remarks: string | null;
   remarks: string | null;
   created_by_id: number | null;
   created_at: string;
@@ -202,6 +207,8 @@ function AssignmentModal({
 
 export default function Assignments() {
   const { user } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const handledAssignmentTarget = useRef<string | null>(null);
   const role = user?.role?.trim().toUpperCase().replace(/[\s-]+/g, "_") ?? "";
   const canWrite = ["ADMIN", "MANAGEMENT", "TRAINER_COORDINATOR"].includes(role);
   const isTrainer = role === "TRAINER";
@@ -235,7 +242,7 @@ export default function Assignments() {
     const trainerRequest: Promise<{ data: TrainerListResponse }> = isTrainer
       ? Promise.resolve({ data: { trainers: [] as Trainer[] } })
       : api.get<TrainerListResponse>("/trainers/", {
-          params: { skip: 0, limit: 500 },
+          params: { skip: 0, limit: 100 },
         }).then((response) => ({ data: response.data }));
 
     const [trainerResponse, programResponse, batchResponse, sessionResponse] =
@@ -326,6 +333,46 @@ export default function Assignments() {
       active = false;
     };
   }, [loadAssignments]);
+
+  useEffect(() => {
+    const assignmentId = searchParams.get("assignmentId");
+    if (!assignmentId) {
+      handledAssignmentTarget.current = null;
+      return;
+    }
+
+    const targetKey = `assignment:${assignmentId}`;
+    if (handledAssignmentTarget.current === targetKey) return;
+    const numericId = Number(assignmentId);
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete("assignmentId");
+
+    if (!Number.isSafeInteger(numericId) || numericId < 1) {
+      handledAssignmentTarget.current = null;
+      setSearchParams(nextParams, { replace: true });
+      setError("The assignment link is invalid.");
+      return;
+    }
+
+    handledAssignmentTarget.current = targetKey;
+    let active = true;
+    api.get<Assignment>(`/training/assignments/${numericId}`)
+      .then((response) => {
+        if (active) setDetail(response.data);
+      })
+      .catch((requestError: unknown) => {
+        if (active) {
+          setError(getApiErrorMessage(requestError, "Unable to open this assignment."));
+        }
+      })
+      .finally(() => {
+        if (active) setSearchParams(nextParams, { replace: true });
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [searchParams, setSearchParams]);
 
   const trainerMap = useMemo(
     () => new Map(references.trainers.map((trainer) => [trainer.id, trainer])),
@@ -499,6 +546,28 @@ export default function Assignments() {
       );
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function respondToAssignment(
+    assignment: Assignment,
+    confirmationStatus: "ACCEPTED" | "REJECTED",
+  ) {
+    const actionLabel = confirmationStatus === "ACCEPTED" ? "accept" : "reject";
+    if (!window.confirm(`Are you sure you want to ${actionLabel} this assignment?`)) return;
+    setActionId(assignment.id);
+    setError("");
+    setNotice("");
+    try {
+      await api.patch(`/training/assignments/${assignment.id}/confirmation`, {
+        confirmation_status: confirmationStatus,
+      });
+      setNotice(confirmationStatus === "ACCEPTED" ? "Assignment accepted successfully." : "Assignment rejected successfully.");
+      await refreshAssignments();
+    } catch (requestError: unknown) {
+      setError(getApiErrorMessage(requestError, "Unable to submit your assignment response."));
+    } finally {
+      setActionId(null);
     }
   }
 
@@ -792,9 +861,28 @@ export default function Assignments() {
                       </td>
                       <td className="px-5 py-4">
                         <StatusBadge status={assignment.assignment_status} />
+                        <p className="mt-1 text-xs text-slate-500">
+                          Response: {titleCase(assignment.confirmation_status || "PENDING")}
+                        </p>
                       </td>
                       <td className="px-5 py-4">
                         <div className="flex flex-wrap justify-end gap-2">
+                          {isTrainer && assignment.confirmation_status === "PENDING" && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={actionId === assignment.id}
+                                onClick={() => void respondToAssignment(assignment, "ACCEPTED")}
+                                className="font-medium text-emerald-700 disabled:opacity-40"
+                              >Accept</button>
+                              <button
+                                type="button"
+                                disabled={actionId === assignment.id}
+                                onClick={() => void respondToAssignment(assignment, "REJECTED")}
+                                className="font-medium text-red-600 disabled:opacity-40"
+                              >Reject</button>
+                            </>
+                          )}
                           {canWrite && (
                             <>
                               <button

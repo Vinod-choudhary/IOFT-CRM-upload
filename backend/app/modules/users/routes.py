@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy.exc import IntegrityError
 
@@ -7,6 +8,7 @@ from app.core.security import hash_password
 
 from app.modules.users.user import User
 from app.modules.users.role import Role
+from app.modules.users.geographic_scope import UserGeographicScope
 
 from app.modules.users.schemas import (
     UserCreate,
@@ -48,6 +50,7 @@ def serialize_user(user: User) -> UserResponse:
         is_active=user.is_active,
         created_at=user.created_at,
         updated_at=user.updated_at,
+        photo_url=user.photo_url,
     )
 
 
@@ -92,6 +95,85 @@ def list_roles(db: Session = Depends(get_db)):
 # ============================================================
 # 2. GET USER BY ID
 # ============================================================
+
+class GeographicScopeInput(BaseModel):
+    country: str | None = Field(default="India", max_length=100)
+    state: str | None = Field(default=None, max_length=100)
+    district: str | None = Field(default=None, max_length=100)
+    city: str | None = Field(default=None, max_length=100)
+
+    def validate_scope(self):
+        if not any((self.country, self.state, self.district, self.city)):
+            raise HTTPException(
+                status_code=422,
+                detail="At least one geographical field must be supplied.",
+            )
+
+
+@router.get("/{user_id}/geographic-scopes", dependencies=[admin_only])
+def list_user_geographic_scopes(user_id: int, db: Session = Depends(get_db)):
+    user = db.query(User).options(joinedload(User.role)).filter(User.id == user_id).first()
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found.")
+    return {
+        "user_id": user_id,
+        "scopes": [
+            {
+                "id": row.id,
+                "country": row.country,
+                "state": row.state,
+                "district": row.district,
+                "city": row.city,
+                "created_at": row.created_at,
+            }
+            for row in db.query(UserGeographicScope)
+            .filter(UserGeographicScope.user_id == user_id)
+            .order_by(UserGeographicScope.id)
+            .all()
+        ],
+    }
+
+
+@router.post("/{user_id}/geographic-scopes", status_code=status.HTTP_201_CREATED, dependencies=[admin_only])
+def add_user_geographic_scope(
+    user_id: int,
+    data: GeographicScopeInput,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(admin_role),
+):
+    user = db.query(User).options(joinedload(User.role)).filter(User.id == user_id).first()
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if not user.role or user.role.name.upper() not in {"REGIONAL_MANAGER"}:
+        raise HTTPException(status_code=422, detail="Geographical scopes can only be assigned to Regional Managers.")
+    data.validate_scope()
+    values = {key: (value.strip() if isinstance(value, str) and value.strip() else None)
+              for key, value in data.model_dump().items()}
+    if not any(values.values()):
+        raise HTTPException(status_code=422, detail="A non-empty geographical scope is required.")
+    row = UserGeographicScope(user_id=user_id, **values)
+    try:
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="This geographical scope is already assigned.")
+    return {"id": row.id, "user_id": row.user_id, **values, "created_at": row.created_at}
+
+
+@router.delete("/{user_id}/geographic-scopes/{scope_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[admin_only])
+def delete_user_geographic_scope(user_id: int, scope_id: int, db: Session = Depends(get_db)):
+    row = db.query(UserGeographicScope).filter(
+        UserGeographicScope.id == scope_id,
+        UserGeographicScope.user_id == user_id,
+    ).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Geographical scope not found.")
+    db.delete(row)
+    db.commit()
+    return None
+
 
 @router.get(
     "/{user_id}",

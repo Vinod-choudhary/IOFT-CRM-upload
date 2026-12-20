@@ -6,6 +6,7 @@ from sqlalchemy import (
     ForeignKey,
     Boolean,
     CheckConstraint,
+    JSON,
     UniqueConstraint,
     Time,
 )
@@ -27,6 +28,10 @@ class TrainerAvailability(Base):
         CheckConstraint(
             "start_time < end_time",
             name="check_trainer_availability_time",
+        ),
+        CheckConstraint(
+            "availability_status IN ('AVAILABLE', 'PARTIALLY_AVAILABLE', 'UNAVAILABLE')",
+            name="check_trainer_availability_status",
         ),
         UniqueConstraint(
             "trainer_id",
@@ -63,6 +68,25 @@ class TrainerAvailability(Base):
     is_available: Mapped[bool] = mapped_column(
         Boolean,
         default=True,
+        nullable=False,
+    )
+    availability_status: Mapped[str] = mapped_column(
+        String(30),
+        default="AVAILABLE",
+        nullable=False,
+    )
+    preferred_location: Mapped[str | None] = mapped_column(
+        String(200),
+        nullable=True,
+    )
+    willing_to_travel: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        nullable=False,
+    )
+    available_regions: Mapped[list[str]] = mapped_column(
+        JSON,
+        default=list,
         nullable=False,
     )
 

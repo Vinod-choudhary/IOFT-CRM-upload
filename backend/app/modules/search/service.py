@@ -17,6 +17,7 @@ from app.modules.training import service as training_service
 from app.modules.training.batch import Batch
 from app.modules.training.training_program import TrainingProgram
 from app.modules.users.user import User
+from app.core.geographic_access import apply_geographic_scope
 
 
 GROUP_LABELS = {
@@ -35,6 +36,14 @@ ROLE_CATEGORIES = {
     "ADMIN": set(GROUP_LABELS),
     "MANAGEMENT": set(GROUP_LABELS),
     "EMPLOYEE": {"institutions", "contacts", "leads"},
+    "REGIONAL_MANAGER": {
+        "institutions",
+        "contacts",
+        "leads",
+        "training_programs",
+        "batches",
+        "collaborations",
+    },
     "TRAINER_COORDINATOR": {
         "institutions",
         "contacts",
@@ -91,8 +100,12 @@ def global_search(
     group_results: dict[str, list[SearchResult]] = {}
 
     if "institutions" in categories:
+        institution_query = _visible_institution_filter(db.query(Institution))
+        institution_query = apply_geographic_scope(
+            institution_query, Institution, db, current_user
+        )
         institutions = (
-            _visible_institution_filter(db.query(Institution))
+            institution_query
             .filter(
                 or_(
                     Institution.name.ilike(pattern),
@@ -132,12 +145,18 @@ def global_search(
         ]
 
     if "contacts" in categories:
-        contacts = (
+        contact_query = (
             db.query(InstitutionContact, Institution)
             .join(
                 Institution,
                 Institution.id == InstitutionContact.institution_id,
             )
+        )
+        contact_query = apply_geographic_scope(
+            contact_query, Institution, db, current_user
+        )
+        contacts = (
+            contact_query
             .filter(
                 InstitutionContact.archived_at.is_(None),
                 Institution.archived_at.is_(None),
@@ -351,12 +370,18 @@ def global_search(
         ]
 
     if "collaborations" in categories:
-        school_partnerships = (
+        school_query = (
             db.query(SchoolPartnership, Institution)
             .join(
                 Institution,
                 Institution.id == SchoolPartnership.institution_id,
             )
+        )
+        school_query = apply_geographic_scope(
+            school_query, Institution, db, current_user
+        )
+        school_partnerships = (
+            school_query
             .filter(
                 Institution.archived_at.is_(None),
                 Institution.status != "ARCHIVED",
@@ -374,12 +399,18 @@ def global_search(
             .limit(limit)
             .all()
         )
-        college_engagements = (
+        college_query = (
             db.query(CollegeEngagement, Institution)
             .join(
                 Institution,
                 Institution.id == CollegeEngagement.institution_id,
             )
+        )
+        college_query = apply_geographic_scope(
+            college_query, Institution, db, current_user
+        )
+        college_engagements = (
+            college_query
             .filter(
                 Institution.archived_at.is_(None),
                 Institution.status != "ARCHIVED",

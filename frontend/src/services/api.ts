@@ -1,9 +1,9 @@
 import axios, { type AxiosError } from "axios";
 
 const api = axios.create({
-  baseURL:
-    import.meta.env.VITE_API_BASE_URL?.trim() ||
-    "http://127.0.0.1:8000/api/v1",
+  // Production is served from the same IIS origin as the API reverse proxy.
+  // Development can override this with VITE_API_BASE_URL in frontend/.env.local.
+  baseURL: import.meta.env.VITE_API_BASE_URL?.trim() || "/api/v1",
   headers: {
     "Content-Type": "application/json",
   },

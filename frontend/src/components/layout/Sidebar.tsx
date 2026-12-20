@@ -9,6 +9,7 @@ import {
   ClipboardList,
   GraduationCap,
   Handshake,
+  FileSignature,
   BarChart3,
   Settings,
   LogOut,
@@ -16,10 +17,14 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   UserCog,
+  FileText,
+  ShieldCheck,
+  ShieldAlert,
 } from "lucide-react";
 
 import { NavLink, useNavigate } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
+import ProfileAvatar from "../common/ProfileAvatar";
 
 // ==========================================================
 // 1. SIDEBAR PROPS
@@ -38,6 +43,8 @@ interface SidebarProps {
 type Role =
   | "ADMIN"
   | "MANAGEMENT"
+  | "REGIONAL_MANAGER"
+  | "INSTITUTIONAL_COORDINATOR"
   | "EMPLOYEE"
   | "TRAINER_COORDINATOR"
   | "TRAINER";
@@ -60,6 +67,8 @@ interface NavigationItem {
 const validRoles: Role[] = [
   "ADMIN",
   "MANAGEMENT",
+  "REGIONAL_MANAGER",
+  "INSTITUTIONAL_COORDINATOR",
   "EMPLOYEE",
   "TRAINER_COORDINATOR",
   "TRAINER",
@@ -90,6 +99,8 @@ const navigationItems: NavigationItem[] = [
     roles: [
       "ADMIN",
       "MANAGEMENT",
+      "REGIONAL_MANAGER",
+      "INSTITUTIONAL_COORDINATOR",
       "EMPLOYEE",
       "TRAINER_COORDINATOR",
       "TRAINER",
@@ -103,6 +114,7 @@ const navigationItems: NavigationItem[] = [
     roles: [
       "ADMIN",
       "MANAGEMENT",
+      "REGIONAL_MANAGER",
       "EMPLOYEE",
       "TRAINER_COORDINATOR",
     ],
@@ -115,9 +127,14 @@ const navigationItems: NavigationItem[] = [
     roles: [
       "ADMIN",
       "MANAGEMENT",
+      "REGIONAL_MANAGER",
       "EMPLOYEE",
     ],
   },
+
+  // ========================================================
+  // TRAINER MANAGEMENT
+  // ========================================================
 
   {
     label: "Trainers",
@@ -126,6 +143,7 @@ const navigationItems: NavigationItem[] = [
     roles: [
       "ADMIN",
       "MANAGEMENT",
+      "EMPLOYEE",
       "TRAINER_COORDINATOR",
     ],
   },
@@ -162,7 +180,31 @@ const navigationItems: NavigationItem[] = [
     roles: [
       "ADMIN",
       "MANAGEMENT",
+      "EMPLOYEE",
+      "REGIONAL_MANAGER",
       "TRAINER_COORDINATOR",
+    ],
+  },
+
+  {
+    label: "Agreements",
+    path: "/agreements",
+    icon: FileSignature,
+    roles: ["ADMIN", "MANAGEMENT", "REGIONAL_MANAGER", "EMPLOYEE", "TRAINER_COORDINATOR"],
+  },
+
+  {
+    label: "Document Library",
+    path: "/documents",
+    icon: FileText,
+    roles: [
+      "ADMIN",
+      "MANAGEMENT",
+      "REGIONAL_MANAGER",
+      "INSTITUTIONAL_COORDINATOR",
+      "EMPLOYEE",
+      "TRAINER_COORDINATOR",
+      "TRAINER",
     ],
   },
 
@@ -173,10 +215,24 @@ const navigationItems: NavigationItem[] = [
     roles: [
       "ADMIN",
       "MANAGEMENT",
+      "REGIONAL_MANAGER",
       "EMPLOYEE",
       "TRAINER_COORDINATOR",
       "TRAINER",
     ],
+  },
+
+  {
+    label: "Document Audit",
+    path: "/document-audit",
+    icon: ShieldCheck,
+    roles: ["ADMIN", "MANAGEMENT"],
+  },
+  {
+    label: "Document Security",
+    path: "/document-security",
+    icon: ShieldAlert,
+    roles: ["ADMIN", "MANAGEMENT"],
   },
 
   {
@@ -242,9 +298,9 @@ export default function Sidebar({
     ? "w-[88px]"
     : "w-[260px]";
 
-  // ==========================================================
+  // ========================================================
   // 7. COLLAPSE SIDEBAR
-  // ==========================================================
+  // ========================================================
 
   const handleCollapse = () => {
     const nextCollapsed = !isCollapsed;
@@ -254,9 +310,9 @@ export default function Sidebar({
     onCollapseChange?.(nextCollapsed);
   };
 
-  // ==========================================================
+  // ========================================================
   // 8. HANDLE USER LOGOUT
-  // ==========================================================
+  // ========================================================
 
   const handleLogout = async () => {
     if (isLoggingOut) return;
@@ -276,9 +332,9 @@ export default function Sidebar({
     }
   };
 
-  // ==========================================================
+  // ========================================================
   // 9. SIDEBAR UI
-  // ==========================================================
+  // ========================================================
 
   return (
     <>
@@ -307,9 +363,7 @@ export default function Sidebar({
           lg:translate-x-0
         `}
       >
-        {/* ==================================================
-            BRAND SECTION
-        ================================================== */}
+        {/* BRAND SECTION */}
 
         <div className="flex h-[76px] items-center justify-between border-b border-slate-100 px-5">
 
@@ -371,9 +425,7 @@ export default function Sidebar({
 
         </div>
 
-        {/* ==================================================
-            NAVIGATION SECTION
-        ================================================== */}
+        {/* NAVIGATION SECTION */}
 
         <nav className="flex-1 overflow-y-auto px-3 py-6">
 
@@ -429,9 +481,7 @@ export default function Sidebar({
 
         </nav>
 
-        {/* ==================================================
-            USER PROFILE AND LOGOUT
-        ================================================== */}
+        {/* USER PROFILE AND LOGOUT */}
 
         <div className="border-t border-slate-100 p-3">
 
@@ -440,9 +490,11 @@ export default function Sidebar({
           {!isCollapsed && user && (
             <div className="mb-3 flex items-center gap-3 rounded-lg bg-slate-50 p-3">
 
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-blue-100 text-sm font-semibold text-blue-700">
-                {user.full_name?.charAt(0).toUpperCase() || "U"}
-              </div>
+              <ProfileAvatar
+                fullName={user.full_name}
+                photoUrl={user.photo_url}
+                size="sm"
+              />
 
               <div className="min-w-0">
 

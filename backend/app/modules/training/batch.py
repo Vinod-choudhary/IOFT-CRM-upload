@@ -26,6 +26,8 @@ class Batch(Base):
             "capacity > 0",
             name="check_batch_capacity",
         ),
+        CheckConstraint("expected_student_count >= 0", name="check_batch_expected_students"),
+        CheckConstraint("actual_student_count >= 0", name="check_batch_actual_students"),
         CheckConstraint(
             "end_date IS NULL OR end_date >= start_date",
             name="check_batch_dates",
@@ -66,6 +68,11 @@ class Batch(Base):
         default=30,
         nullable=False,
     )
+
+    expected_student_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+    actual_student_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
 
     batch_status: Mapped[str] = mapped_column(
         String(30),

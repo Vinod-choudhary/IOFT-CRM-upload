@@ -22,6 +22,10 @@ class TrainerAssignment(Base):
             name="check_trainer_assignment_status",
         ),
         CheckConstraint(
+            "confirmation_status IN ('PENDING', 'ACCEPTED', 'REJECTED')",
+            name="check_trainer_assignment_confirmation_status",
+        ),
+        CheckConstraint(
             "end_date IS NULL OR end_date >= start_date",
             name="check_trainer_assignment_dates",
         ),
@@ -76,6 +80,23 @@ class TrainerAssignment(Base):
         String(30),
         default="ASSIGNED",
         nullable=False,
+    )
+
+    confirmation_status: Mapped[str] = mapped_column(
+        String(20),
+        default="PENDING",
+        nullable=False,
+        index=True,
+    )
+
+    confirmation_responded_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    confirmation_remarks: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
     )
 
     remarks: Mapped[str | None] = mapped_column(

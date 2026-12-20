@@ -36,6 +36,12 @@ from app.modules.training.session_schemas import (
     TrainingSessionFilter,
 )
 
+from app.modules.training.attendance_schemas import (
+    TrainingAttendanceUpsert,
+    TrainingAttendanceResponse,
+    BatchAttendanceSummary,
+)
+
 from app.modules.training.assignment_schemas import (
     TrainerAssignmentCreate,
     TrainerAssignmentUpdate,
@@ -43,6 +49,7 @@ from app.modules.training.assignment_schemas import (
     TrainerAssignmentResponse,
     TrainerAssignmentListResponse,
     TrainerAssignmentFilter,
+    TrainerAssignmentConfirmationUpdate,
 )
 
 
@@ -58,8 +65,10 @@ router = APIRouter(
 
 READ_ROLES = (
     "ADMIN",
+    "REGIONAL_MANAGER",
     "MANAGEMENT",
     "EMPLOYEE",
+    "INSTITUTIONAL_COORDINATOR",
     "TRAINER_COORDINATOR",
     "TRAINER",
 )
@@ -135,6 +144,15 @@ def get_training_program(
     current_user: User = Depends(require_roles(*READ_ROLES)),
 ):
     return service.get_program(db, program_id, current_user)
+
+
+@router.get("/programs/{program_id}/progress")
+def get_training_program_progress(
+    program_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(*READ_ROLES)),
+):
+    return service.get_program_progress(db, program_id, current_user)
 
 
 @router.put(
@@ -458,3 +476,54 @@ def update_trainer_assignment_status(
     return service.update_assignment_status(
         db, assignment_id, data.assignment_status
     )
+
+@router.patch(
+    "/assignments/{assignment_id}/confirmation",
+    response_model=TrainerAssignmentResponse,
+)
+def respond_to_trainer_assignment(
+    assignment_id: int,
+    data: TrainerAssignmentConfirmationUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("TRAINER")),
+):
+    return service.respond_to_assignment(
+        db, assignment_id, data, current_user
+    )
+
+
+@router.get(
+    "/sessions/{session_id}/attendance",
+    response_model=TrainingAttendanceResponse | None,
+)
+def get_session_attendance(
+    session_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(*READ_ROLES)),
+):
+    return service.get_session_attendance(db, session_id, current_user)
+
+
+@router.put(
+    "/sessions/{session_id}/attendance",
+    response_model=TrainingAttendanceResponse,
+)
+def upsert_session_attendance(
+    session_id: int,
+    data: TrainingAttendanceUpsert,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("ADMIN", "TRAINER_COORDINATOR", "TRAINER")),
+):
+    return service.upsert_session_attendance(db, session_id, data, current_user)
+
+
+@router.get(
+    "/batches/{batch_id}/attendance-summary",
+    response_model=BatchAttendanceSummary,
+)
+def get_batch_attendance_summary(
+    batch_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(*READ_ROLES)),
+):
+    return service.get_batch_attendance_summary(db, batch_id, current_user)

@@ -16,6 +16,14 @@ DEFAULT_ROLES = [
         "description": "Management-level access to CRM operations and reports."
     },
     {
+        "name": "REGIONAL_MANAGER",
+        "description": "Regional role; access is limited to explicitly configured permissions."
+    },
+    {
+        "name": "INSTITUTIONAL_COORDINATOR",
+        "description": "Institutional coordination role; access is limited to explicitly configured permissions."
+    },
+    {
         "name": "EMPLOYEE",
         "description": "Access for employees and coordinators."
     },

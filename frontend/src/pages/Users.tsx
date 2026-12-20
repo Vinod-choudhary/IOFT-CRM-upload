@@ -10,6 +10,8 @@ import {
   ShieldCheck,
   UserCheck,
   UserX,
+  MapPin,
+  Trash2,
   AlertCircle,
   X,
 } from "lucide-react";
@@ -17,6 +19,8 @@ import {
 import api from "../services/api";
 import { getApiErrorMessage } from "../services/apiError";
 import { useAuth } from "../context/AuthContext";
+import ProfileAvatar from "../components/common/ProfileAvatar";
+import ProfilePhotoManager from "../components/common/ProfilePhotoManager";
 
 // ============================================================
 // TYPES
@@ -31,6 +35,7 @@ interface UserRecord {
   is_active: boolean;
   created_at: string;
   updated_at: string;
+  photo_url?: string | null;
 }
 
 interface UserListResponse {
@@ -46,6 +51,29 @@ interface RoleOption {
 interface RoleListResponse {
   roles: RoleOption[];
 }
+
+interface GeographicScope {
+  id: number;
+  country: string | null;
+  state: string | null;
+  district: string | null;
+  city: string | null;
+  created_at: string;
+}
+
+interface GeographicScopeForm {
+  country: string;
+  state: string;
+  district: string;
+  city: string;
+}
+
+const EMPTY_SCOPE: GeographicScopeForm = {
+  country: "India",
+  state: "",
+  district: "",
+  city: "",
+};
 
 interface UserFormData {
   full_name: string;
@@ -90,6 +118,12 @@ export default function Users() {
   const [saving, setSaving] = useState(false);
   const [actionLoadingId, setActionLoadingId] =
     useState<number | null>(null);
+  const [scopeUser, setScopeUser] = useState<UserRecord | null>(null);
+  const [scopes, setScopes] = useState<GeographicScope[]>([]);
+  const [scopeForm, setScopeForm] = useState<GeographicScopeForm>(EMPTY_SCOPE);
+  const [scopeLoading, setScopeLoading] = useState(false);
+  const [scopeSaving, setScopeSaving] = useState(false);
+  const [scopeError, setScopeError] = useState("");
 
   // ----------------------------------------------------------
   // PERMISSIONS
@@ -103,7 +137,7 @@ export default function Users() {
 
   const fetchUsers = useCallback(async () => {
     try {
-      const response = await api.get<UserListResponse>("/users/", {
+      const response = await api.get<UserListResponse>("/users", {
         params: {
           skip: 0,
           limit: 500,
@@ -289,7 +323,7 @@ export default function Users() {
 
         setSuccess("User updated successfully.");
       } else {
-        await api.post("/users/", {
+        await api.post("/users", {
           full_name: form.full_name.trim(),
           email: form.email.trim().toLowerCase(),
           password: form.password,
@@ -351,6 +385,71 @@ export default function Users() {
       setError(getApiErrorMessage(err, `Unable to ${action} user.`));
     } finally {
       setActionLoadingId(null);
+    }
+  };
+
+  // ----------------------------------------------------------
+  // REGIONAL MANAGER GEOGRAPHIC SCOPES
+  // ----------------------------------------------------------
+
+  const openGeographicScopes = async (record: UserRecord) => {
+    setScopeUser(record);
+    setScopes([]);
+    setScopeError("");
+    setScopeLoading(true);
+    try {
+      const response = await api.get<{ scopes: GeographicScope[] }>(
+        `/users/${record.id}/geographic-scopes`
+      );
+      setScopes(response.data.scopes ?? []);
+    } catch (err: unknown) {
+      setScopeError(getApiErrorMessage(err, "Unable to load geographical scopes."));
+    } finally {
+      setScopeLoading(false);
+    }
+  };
+
+  const addGeographicScope = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!scopeUser) return;
+    if (![scopeForm.country, scopeForm.state, scopeForm.district, scopeForm.city].some((value) => value.trim())) {
+      setScopeError("Enter at least one geographical field.");
+      return;
+    }
+    setScopeSaving(true);
+    setScopeError("");
+    try {
+      await api.post(`/users/${scopeUser.id}/geographic-scopes`, {
+        country: scopeForm.country.trim() || null,
+        state: scopeForm.state.trim() || null,
+        district: scopeForm.district.trim() || null,
+        city: scopeForm.city.trim() || null,
+      });
+      const response = await api.get<{ scopes: GeographicScope[] }>(
+        `/users/${scopeUser.id}/geographic-scopes`
+      );
+      setScopes(response.data.scopes ?? []);
+      setScopeForm(EMPTY_SCOPE);
+      setSuccess("Geographical scope assigned successfully.");
+    } catch (err: unknown) {
+      setScopeError(getApiErrorMessage(err, "Unable to assign geographical scope."));
+    } finally {
+      setScopeSaving(false);
+    }
+  };
+
+  const removeGeographicScope = async (scope: GeographicScope) => {
+    if (!scopeUser || !window.confirm("Remove this geographical access scope?")) return;
+    setScopeSaving(true);
+    setScopeError("");
+    try {
+      await api.delete(`/users/${scopeUser.id}/geographic-scopes/${scope.id}`);
+      setScopes((previous) => previous.filter((item) => item.id !== scope.id));
+      setSuccess("Geographical scope removed successfully.");
+    } catch (err: unknown) {
+      setScopeError(getApiErrorMessage(err, "Unable to remove geographical scope."));
+    } finally {
+      setScopeSaving(false);
     }
   };
 
@@ -595,17 +694,26 @@ export default function Users() {
                   >
 
                     <td className="px-5 py-4">
-                      <div className="font-medium text-slate-900">
-                        {record.full_name}
-                        {record.id === user?.id && (
-                          <span className="ml-2 text-xs text-blue-600">
-                            You
-                          </span>
-                        )}
-                      </div>
+                      <div className="flex items-center gap-3">
+                        <ProfileAvatar
+                          fullName={record.full_name}
+                          photoUrl={record.photo_url}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <div className="font-medium text-slate-900">
+                            {record.full_name}
+                            {record.id === user?.id && (
+                              <span className="ml-2 text-xs text-blue-600">
+                                You
+                              </span>
+                            )}
+                          </div>
 
-                      <div className="mt-1 text-xs text-slate-500">
-                        {record.email}
+                          <div className="mt-1 text-xs text-slate-500">
+                            {record.email}
+                          </div>
+                        </div>
                       </div>
                     </td>
 
@@ -646,6 +754,17 @@ export default function Users() {
                           <Pencil size={14} />
                           Edit
                         </button>
+
+                        {record.role.toUpperCase() === "REGIONAL_MANAGER" && (
+                          <button
+                            type="button"
+                            onClick={() => void openGeographicScopes(record)}
+                            className="inline-flex items-center gap-2 rounded-lg bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-700 hover:bg-violet-100"
+                          >
+                            <MapPin size={14} />
+                            Regions
+                          </button>
+                        )}
 
                         <button
                           type="button"
@@ -723,6 +842,18 @@ export default function Users() {
             </div>
 
             <form onSubmit={handleSubmit} className="space-y-5 p-6">
+
+              {selectedUser && (
+                <ProfilePhotoManager
+                  fullName={selectedUser.full_name}
+                  photoUrl={users.find((record) => record.id === selectedUser.id)
+                    ? users.find((record) => record.id === selectedUser.id)?.photo_url
+                    : selectedUser.photo_url}
+                  uploadUrl={`/profile-photos/users/${selectedUser.id}`}
+                  deleteUrl={`/profile-photos/users/${selectedUser.id}`}
+                  onChanged={fetchUsers}
+                />
+              )}
 
               <div>
                 <label className="mb-2 block text-sm font-medium text-slate-700">
@@ -844,6 +975,74 @@ export default function Users() {
               </div>
 
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* REGIONAL MANAGER GEOGRAPHIC SCOPE MODAL */}
+      {scopeUser && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center overflow-y-auto bg-black/50 p-4">
+          <div className="my-auto w-full max-w-2xl rounded-2xl bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-100 px-6 py-5">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">Geographical Access</h2>
+                <p className="mt-1 text-xs text-slate-500">Assign permitted areas for {scopeUser.full_name}.</p>
+              </div>
+              <button type="button" onClick={() => setScopeUser(null)} className="rounded-lg p-2 text-slate-400 hover:bg-slate-100" aria-label="Close geographical access">
+                <X size={20} />
+              </button>
+            </div>
+            <div className="space-y-5 p-6">
+              {scopeError && <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{scopeError}</div>}
+              <form onSubmit={addGeographicScope} className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {[
+                  ["country", "Country"], ["state", "State / Union Territory"],
+                  ["district", "District"], ["city", "City / Town"],
+                ].map(([name, label]) => (
+                  <label key={name} className="block text-sm font-medium text-slate-700">
+                    {label}
+                    <input
+                      value={scopeForm[name as keyof GeographicScopeForm]}
+                      onChange={(event) => setScopeForm((previous) => ({ ...previous, [name]: event.target.value }))}
+                      maxLength={100}
+                      placeholder={name === "country" ? "India" : `Optional ${label.toLowerCase()}`}
+                      className="mt-1 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
+                    />
+                  </label>
+                ))}
+                <div className="flex items-end sm:col-span-2">
+                  <button type="submit" disabled={scopeSaving} className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50">
+                    <Plus size={16} /> Add geographical scope
+                  </button>
+                </div>
+              </form>
+              <div>
+                <h3 className="mb-3 text-sm font-semibold text-slate-800">Assigned areas</h3>
+                {scopeLoading ? (
+                  <div className="py-6 text-center text-sm text-slate-500">Loading assigned areas...</div>
+                ) : scopes.length === 0 ? (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">No geographical scope assigned. This Regional Manager has no access to geographically restricted institution records.</div>
+                ) : (
+                  <div className="space-y-2">
+                    {scopes.map((scope) => {
+                      const location = [scope.city, scope.district, scope.state, scope.country].filter(Boolean).join(", ");
+                      return (
+                        <div key={scope.id} className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 p-3">
+                          <div className="min-w-0">
+                            <div className="font-medium text-slate-800">{location || "Unspecified location"}</div>
+                            <div className="mt-1 text-xs text-slate-500">{[scope.country, scope.state, scope.district, scope.city].filter(Boolean).join(" · ")}</div>
+                          </div>
+                          <button type="button" disabled={scopeSaving} onClick={() => void removeGeographicScope(scope)} className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50">
+                            <Trash2 size={14} /> Remove
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+              <p className="text-xs text-slate-500">A scope can be defined at country, state, district or city level. More than one scope can be assigned. Access is restricted to records matching the assigned location.</p>
+            </div>
           </div>
         </div>
       )}

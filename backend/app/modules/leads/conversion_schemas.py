@@ -1,5 +1,6 @@
-from datetime import date
+from datetime import date, datetime
 from typing import Literal, Optional
+from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from typing import Annotated
 
@@ -8,6 +9,7 @@ EngagementType = Literal[
     "WORKSHOP", "SEMINAR", "INTERNSHIP", "INDUSTRIAL_VISIT",
     "PLACEMENT_DRIVE", "TRAINING", "OTHER"
 ]
+CRM_TIMEZONE = ZoneInfo("Asia/Kolkata")
 
 InstitutionName = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=2, max_length=200)
@@ -31,7 +33,9 @@ class LeadConversionRequest(BaseModel):
     state: Optional[str] = Field(default=None, max_length=100)
     pincode: Optional[str] = Field(default=None, max_length=10)
 
-    conversion_date: date = Field(default_factory=date.today)
+    conversion_date: date = Field(
+        default_factory=lambda: datetime.now(CRM_TIMEZONE).date()
+    )
     start_date: date
     end_date: Optional[date] = None
     collaboration_name: CollaborationName

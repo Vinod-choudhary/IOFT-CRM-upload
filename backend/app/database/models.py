@@ -1,63 +1,137 @@
-# Users
+# ============================================================
+# USERS
+# ============================================================
 from app.modules.users.role import Role
 from app.modules.users.user import User
+from app.modules.users.geographic_scope import UserGeographicScope
 
-# Institutions
+# ============================================================
+# INSTITUTIONS
+# ============================================================
 from app.modules.institutions.institution import Institution
 from app.modules.institutions.contact import InstitutionContact
+from app.modules.institutions.school_details import SchoolDetails
+from app.modules.institutions.college_details import CollegeDetails
 
-# Leads
+# ============================================================
+# LEADS
+# ============================================================
 from app.modules.leads.lead import Lead
 from app.modules.leads.follow_up import FollowUp
 
-# Trainers
+# ============================================================
+# TRAINERS
+# ============================================================
 from app.modules.trainers.trainer import Trainer
 from app.modules.trainers.trainer_skill import TrainerSkill
 from app.modules.trainers.trainer_availability import TrainerAvailability
+from app.modules.trainers.trainer_qualification import TrainerQualification
+from app.modules.trainers.trainer_document import TrainerDocument
+from app.modules.trainers.identity_request import TrainerIdentityRequest
+from app.modules.trainers.identity_otp_send import TrainerIdentityOTPSend
 
-# Collaborations
+# ============================================================
+# COLLABORATIONS
+# ============================================================
 from app.modules.collaborations.school_partnership import SchoolPartnership
+from app.modules.collaborations.school_partnership_academic_year import SchoolPartnershipAcademicYear
 from app.modules.collaborations.college_engagement import CollegeEngagement
 
-# Training
+# ============================================================
+# TRAINING
+# ============================================================
 from app.modules.training.training_program import TrainingProgram
 from app.modules.training.batch import Batch
 from app.modules.training.training_session import TrainingSession
 from app.modules.training.trainer_assignment import TrainerAssignment
+from app.modules.training.attendance import TrainingAttendance
 
-# Audit and Activity Tracking
+# ============================================================
+# DOCUMENT MANAGEMENT
+# ============================================================
+from app.modules.documents.model import CRMDocument
+from app.modules.documents.version_model import CRMDocumentVersion
+
+# ============================================================
+# AUDIT AND NOTIFICATIONS
+# ============================================================
 from app.modules.audit.models import AuditLog
-
-# Notifications
 from app.modules.notifications.models import Notification
+from app.modules.notifications.preferences import NotificationPreference
 
-# Authentication and JWT Revocation
+# ============================================================
+# AUTHENTICATION
+# ============================================================
 from app.modules.auth.token_revocation import RevokedToken
 
-# Institution Details
-from app.modules.institutions.school_details import SchoolDetails
-from app.modules.institutions.college_details import CollegeDetails
+# ============================================================
+# EMAIL OUTBOX
+# ============================================================
+from app.modules.notifications.models import Notification
+from app.modules.notifications.email_outbox import EmailOutbox
 
 
+# ============================================================
+# MODEL REGISTRY
+# ============================================================
 __all__ = [
+    # Users
     "Role",
     "User",
+    "UserGeographicScope",
+
+    # Institutions
     "Institution",
     "InstitutionContact",
+    "SchoolDetails",
+    "CollegeDetails",
+
+    # Leads
     "Lead",
     "FollowUp",
+
+    # Trainers
     "Trainer",
     "TrainerSkill",
     "TrainerAvailability",
+    "TrainerQualification",
+    "TrainerDocument",
+    "TrainerIdentityRequest",
+    "TrainerIdentityOTPSend",
+
+    # Collaborations
     "SchoolPartnership",
+    "SchoolPartnershipAcademicYear",
     "CollegeEngagement",
+
+    # Training
     "TrainingProgram",
     "Batch",
     "TrainingSession",
     "TrainerAssignment",
+    "TrainingAttendance",
+
+    # Documents
+    "CRMDocument",
+    "CRMDocumentVersion",
+
+    # Audit
     "AuditLog",
+
+    # Notifications
     "Notification",
+    "NotificationPreference",
+
+    # Authentication
     "RevokedToken",
-    "SchoolDetails",
-    "CollegeDetails"
+
+    # Email Outbox
+    "EmailOutbox",
+    "AgreementTemplate",
+    "Agreement",
+    "AgreementEvent",
+    "AgreementAcceptance",
 ]
+
+# AGREEMENT MANAGEMENT
+from app.modules.agreements.models import AgreementTemplate, Agreement, AgreementEvent, AgreementAcceptance

@@ -1,8 +1,13 @@
+from datetime import date
+
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.dependencies import get_db, require_roles
 from app.database.models import User
+from app.modules.leads.lead import Lead
+from app.modules.institutions.institution import Institution
+from app.core.geographic_access import apply_geographic_scope
 from app.modules.leads import service
 from app.modules.leads.schemas import (
     LeadCreate,
@@ -31,6 +36,7 @@ READ_ROLES = (
     "ADMIN",
     "MANAGEMENT",
     "EMPLOYEE",
+    "REGIONAL_MANAGER",
     "TRAINER_COORDINATOR",
 )
 
@@ -38,6 +44,7 @@ WRITE_ROLES = (
     "ADMIN",
     "MANAGEMENT",
     "EMPLOYEE",
+    "REGIONAL_MANAGER",
 )
 
 ASSIGNABLE_ROLES = {
@@ -88,6 +95,10 @@ def get_leads(
     institution_id: int | None = Query(None, gt=0),
     lead_source: str | None = None,
     search: str | None = None,
+    created_from: date | None = None,
+    created_to: date | None = None,
+    next_follow_up_from: date | None = None,
+    next_follow_up_to: date | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(
         require_roles(*READ_ROLES)
@@ -104,6 +115,10 @@ def get_leads(
         institution_id=institution_id,
         lead_source=lead_source,
         search=search,
+        created_from=created_from,
+        created_to=created_to,
+        next_follow_up_from=next_follow_up_from,
+        next_follow_up_to=next_follow_up_to,
         current_user=current_user,
     )
 
@@ -126,13 +141,35 @@ def get_assignable_users(
     Does not expose passwords or complete user records.
     """
 
-    users = (
-        db.query(User)
-        .options(joinedload(User.role))
-        .filter(User.is_active.is_(True))
-        .order_by(User.full_name.asc())
-        .all()
-    )
+    role_name = current_user.role.name.upper() if current_user.role else ""
+    if role_name == "EMPLOYEE":
+        users_query = (
+            db.query(User)
+            .options(joinedload(User.role))
+            .filter(User.id == current_user.id, User.is_active.is_(True))
+        )
+    elif role_name == "REGIONAL_MANAGER":
+        scoped_employee_ids = (
+            db.query(Lead.assigned_employee_id)
+            .join(Institution, Lead.institution_id == Institution.id)
+            .filter(Lead.assigned_employee_id.isnot(None))
+        )
+        scoped_employee_ids = apply_geographic_scope(
+            scoped_employee_ids, Institution, db, current_user
+        )
+        employee_ids = [row[0] for row in scoped_employee_ids.distinct().all()]
+        users_query = (
+            db.query(User)
+            .options(joinedload(User.role))
+            .filter(User.is_active.is_(True), User.id.in_(employee_ids))
+        )
+    else:
+        users_query = (
+            db.query(User)
+            .options(joinedload(User.role))
+            .filter(User.is_active.is_(True))
+        )
+    users = users_query.order_by(User.full_name.asc()).all()
 
     return {
         "total": sum(
@@ -237,7 +274,7 @@ def assign_lead(
     employee_id: int,
     db: Session = Depends(get_db),
     current_user: User = Depends(
-        require_roles(*WRITE_ROLES)
+        require_roles("ADMIN", "MANAGEMENT", "REGIONAL_MANAGER")
     ),
 ):
     return service.assign_lead(

@@ -1,3 +1,5 @@
+import RecordDocumentsPanel from "../components/documents/RecordDocumentsPanel";
+import LeadImportPanel from "../components/leads/LeadImportPanel";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -93,12 +95,44 @@ interface FollowUpFormState {
   assigned_user_id: string;
 }
 
+const CRM_TIME_ZONE = "Asia/Kolkata";
+const CRM_DATE_TIME_FORMATTER = new Intl.DateTimeFormat("en-CA", {
+  timeZone: CRM_TIME_ZONE,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+function crmDateTimeLocal(value: Date | string) {
+  const parts = Object.fromEntries(
+    CRM_DATE_TIME_FORMATTER.formatToParts(new Date(value))
+      .filter(part => part.type !== "literal")
+      .map(part => [part.type, part.value]),
+  );
+  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
+}
+
+function crmToday() {
+  return crmDateTimeLocal(new Date()).slice(0, 10);
+}
+
+function crmDateTimeToIso(value: string) {
+  const parsed = new Date(`${value}:00+05:30`);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new Error("Enter a valid India Standard Time date and time.");
+  }
+  return parsed.toISOString();
+}
+
 function createFollowUpFormState(
   assignedUserId: number | null = null,
 ): FollowUpFormState {
   return {
     interaction_type: "PHONE_CALL",
-    interaction_date: new Date().toISOString().slice(0, 16),
+    interaction_date: crmDateTimeLocal(new Date()),
     notes: "",
     outcome: "",
     next_follow_up_date: "",
@@ -130,23 +164,39 @@ function messageFrom(error: unknown, fallback: string) {
 }
 function dateLabel(value: string | null) {
   if (!value) return "—";
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleDateString();
+  const parsed = new Date(`${value.slice(0, 10)}T00:00:00+05:30`);
+  return Number.isNaN(parsed.getTime())
+    ? value
+    : new Intl.DateTimeFormat(undefined, {
+      dateStyle: "medium",
+      timeZone: CRM_TIME_ZONE,
+    }).format(parsed);
 }
 function followUpDateTime(value: string) {
   const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
+  return Number.isNaN(parsed.getTime())
+    ? value
+    : new Intl.DateTimeFormat(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+      timeZone: CRM_TIME_ZONE,
+    }).format(parsed);
 }
 function summarizeFollowUps(followUps: FollowUp[]) {
   const scheduled = followUps
-    .filter(item => item.follow_up_status === "SCHEDULED")
-    .sort((a, b) => new Date(a.interaction_date).getTime() - new Date(b.interaction_date).getTime());
+    .filter(item => item.follow_up_status === "SCHEDULED" && item.next_follow_up_date)
+    .sort((a, b) => new Date(a.next_follow_up_date!).getTime() - new Date(b.next_follow_up_date!).getTime());
   const now = Date.now();
-  const overdue = scheduled.filter(item => new Date(item.interaction_date).getTime() < now);
-  const upcoming = scheduled.filter(item => new Date(item.interaction_date).getTime() >= now);
+  const today = crmToday();
+  const overdue = scheduled.filter(item => new Date(item.next_follow_up_date!).getTime() < now);
+  const upcoming = scheduled.filter(item => new Date(item.next_follow_up_date!).getTime() >= now);
+  const dueToday = scheduled.filter(
+    item => crmDateTimeLocal(item.next_follow_up_date!).slice(0, 10) === today,
+  );
   return {
     overdue,
     upcoming,
+    dueToday,
     next: upcoming[0] ?? overdue[overdue.length - 1] ?? null,
   };
 }
@@ -168,6 +218,7 @@ export default function Leads() {
   const { user } = useAuth();
   const role = user?.role?.toUpperCase() ?? "";
   const canWrite = ["ADMIN", "MANAGEMENT", "EMPLOYEE"].includes(role);
+  const canImport = ["ADMIN", "MANAGEMENT", "EMPLOYEE", "REGIONAL_MANAGER"].includes(role);
   const [leads, setLeads] = useState<Lead[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -178,6 +229,12 @@ export default function Leads() {
   const [priorityFilter, setPriorityFilter] = useState("ALL");
   const [assignedEmployeeFilter, setAssignedEmployeeFilter] = useState("ALL");
   const [leadSourceFilter, setLeadSourceFilter] = useState("");
+  const [createdFromFilter, setCreatedFromFilter] = useState("");
+  const [createdToFilter, setCreatedToFilter] = useState("");
+  const [nextFollowUpFromFilter, setNextFollowUpFromFilter] = useState("");
+  const [nextFollowUpToFilter, setNextFollowUpToFilter] = useState("");
+  const [sortBy, setSortBy] = useState<"NEWEST" | "OLDEST" | "NAME" | "PRIORITY">("NEWEST");
+  const [leadPage, setLeadPage] = useState(0);
   const [followUpStatusFilter, setFollowUpStatusFilter] = useState("ALL");
   const [followUpDueFilter, setFollowUpDueFilter] = useState("ALL");
   const [viewMode, setViewMode] = useState<"list" | "pipeline">("list");
@@ -213,6 +270,7 @@ export default function Leads() {
   const [linkedFollowUpLoading, setLinkedFollowUpLoading] = useState(false);
   const [linkedFollowUpError, setLinkedFollowUpError] = useState("");
   const [followFormOpen, setFollowFormOpen] = useState(false);
+  const [editingFollowUpId, setEditingFollowUpId] = useState<number | null>(null);
   const [followSaving, setFollowSaving] = useState(false);
   const [followForm, setFollowForm] = useState<FollowUpFormState>(
     () => createFollowUpFormState(),
@@ -225,8 +283,8 @@ export default function Leads() {
   const [conversionForm, setConversionForm] = useState({
     institution_id: "", institution_name: "", institution_category: "SCHOOL" as Category,
     city: "", address: "", state: "", pincode: "",
-    conversion_date: new Date().toISOString().slice(0, 10),
-    start_date: new Date().toISOString().slice(0, 10), end_date: "",
+    conversion_date: crmToday(),
+    start_date: crmToday(), end_date: "",
     collaboration_name: "", academic_year: "2026-2027", engagement_type: "WORKSHOP",
     description: "", remarks: "",
   });
@@ -334,6 +392,10 @@ export default function Leads() {
               ? Number(assignedEmployeeFilter)
               : undefined,
             lead_source: leadSourceFilter.trim() || undefined,
+            created_from: createdFromFilter || undefined,
+            created_to: createdToFilter || undefined,
+            next_follow_up_from: nextFollowUpFromFilter || undefined,
+            next_follow_up_to: nextFollowUpToFilter || undefined,
           },
         });
         const page = response.data.leads ?? [];
@@ -342,13 +404,26 @@ export default function Leads() {
         if (page.length === 0) break;
       }
       if (requestId !== leadsRequestId.current) return;
-      setLeads(loadedLeads); setTotal(Number.isFinite(totalCount) ? totalCount : loadedLeads.length);
+      setLeads(loadedLeads);
+      setTotal(Number.isFinite(totalCount) ? totalCount : loadedLeads.length);
+      setLeadPage(0);
     } catch (err) {
       if (requestId === leadsRequestId.current) setError(messageFrom(err, "Unable to load leads. Please try again."));
     } finally {
       if (requestId === leadsRequestId.current) setLoading(false);
     }
-  }, [search, statusFilter, categoryFilter, priorityFilter, assignedEmployeeFilter, leadSourceFilter]);
+  }, [
+    search,
+    statusFilter,
+    categoryFilter,
+    priorityFilter,
+    assignedEmployeeFilter,
+    leadSourceFilter,
+    createdFromFilter,
+    createdToFilter,
+    nextFollowUpFromFilter,
+    nextFollowUpToFilter,
+  ]);
 
   useEffect(() => {
     void Promise.resolve().then(() => fetchLeads());
@@ -409,9 +484,30 @@ export default function Leads() {
       const summary = summarizeFollowUps(followUps);
       if (followUpDueFilter === "OVERDUE" && summary.overdue.length === 0) return false;
       if (followUpDueFilter === "UPCOMING" && summary.upcoming.length === 0) return false;
+      if (followUpDueFilter === "DUE_TODAY" && summary.dueToday.length === 0) return false;
     }
     return true;
   }), [leads, assignedEmployeeFilter, followUpStatusFilter, followUpDueFilter, followUpsByLead]);
+  const sortedVisibleLeads = useMemo(() => {
+    const priorityRank: Record<Priority, number> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
+    return [...visibleLeads].sort((a, b) => {
+      if (sortBy === "NAME") return a.lead_name.localeCompare(b.lead_name) || a.id - b.id;
+      if (sortBy === "PRIORITY") {
+        return priorityRank[a.priority] - priorityRank[b.priority] ||
+          new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+      }
+      const direction = sortBy === "OLDEST" ? 1 : -1;
+      return direction * (
+        new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+      ) || a.id - b.id;
+    });
+  }, [visibleLeads, sortBy]);
+  const leadPageSize = 25;
+  const leadPageCount = Math.max(1, Math.ceil(sortedVisibleLeads.length / leadPageSize));
+  const pageLeads = sortedVisibleLeads.slice(
+    leadPage * leadPageSize,
+    (leadPage + 1) * leadPageSize,
+  );
   const followUpFiltersUnavailable = shouldLoadPipelineFollowUps &&
     Boolean(pipelineFollowUpsError) &&
     (followUpStatusFilter !== "ALL" || followUpDueFilter !== "ALL");
@@ -508,8 +604,8 @@ export default function Leads() {
       institution_name: lead.institution_name ?? "",
       institution_category: lead.institution_category,
       city: "", address: "", state: "", pincode: "",
-      conversion_date: new Date().toISOString().slice(0, 10),
-      start_date: new Date().toISOString().slice(0, 10), end_date: "",
+      conversion_date: crmToday(),
+      start_date: crmToday(), end_date: "",
       collaboration_name: lead.institution_category === "SCHOOL" ? `${lead.institution_name || lead.lead_name} Partnership` : `${lead.institution_name || lead.lead_name} Engagement`,
       academic_year: "2026-2027", engagement_type: "WORKSHOP",
       description: lead.expected_opportunity ?? "", remarks: "",
@@ -564,13 +660,39 @@ export default function Leads() {
   };
 
   const openFollowUps = async (lead: Lead) => {
-    setFollowLead(lead); setFollowLoading(true); setFollowUps([]); setFollowFormOpen(false);
+    setFollowLead(lead); setFollowLoading(true); setFollowUps([]);
+    setFollowFormOpen(false); setEditingFollowUpId(null);
     setFollowForm(createFollowUpFormState(lead.assigned_employee_id));
     try {
-      const response = await api.get<FollowUpListResponse>("/follow-ups/", { params: { lead_id: lead.id, skip: 0, limit: 100 } });
-      setFollowUps(response.data.follow_ups ?? []);
+      const history: FollowUp[] = [];
+      let totalCount = Number.POSITIVE_INFINITY;
+      while (history.length < totalCount) {
+        const response = await api.get<FollowUpListResponse>("/follow-ups/", {
+          params: { lead_id: lead.id, skip: history.length, limit: 500 },
+        });
+        const page = response.data.follow_ups ?? [];
+        history.push(...page);
+        totalCount = response.data.total;
+        if (page.length === 0) break;
+      }
+      setFollowUps(history);
     } catch (err) { setError(messageFrom(err, "Unable to load follow-ups.")); }
     finally { setFollowLoading(false); }
+  };
+
+  const editFollowUp = (item: FollowUp) => {
+    setEditingFollowUpId(item.id);
+    setFollowForm({
+      interaction_type: item.interaction_type,
+      interaction_date: crmDateTimeLocal(item.interaction_date),
+      notes: item.notes ?? "",
+      outcome: item.outcome ?? "",
+      next_follow_up_date: item.next_follow_up_date
+        ? crmDateTimeLocal(item.next_follow_up_date)
+        : "",
+      assigned_user_id: item.assigned_user_id?.toString() ?? "",
+    });
+    setFollowFormOpen(true);
   };
 
   const openLeadDetails = useCallback(async (lead: Lead) => {
@@ -710,18 +832,29 @@ export default function Leads() {
     event.preventDefault(); if (!followLead) return;
     setFollowSaving(true);
     try {
-      await api.post("/follow-ups/", {
+      const payload = {
         lead_id: followLead.id, interaction_type: followForm.interaction_type,
         assigned_user_id: followForm.assigned_user_id
           ? Number(followForm.assigned_user_id)
           : null,
-        interaction_date: new Date(followForm.interaction_date).toISOString(),
+        interaction_date: crmDateTimeToIso(followForm.interaction_date),
         notes: followForm.notes.trim() || null, outcome: followForm.outcome.trim() || null,
-        next_follow_up_date: followForm.next_follow_up_date ? new Date(followForm.next_follow_up_date).toISOString() : null,
+        next_follow_up_date: followForm.next_follow_up_date
+          ? crmDateTimeToIso(followForm.next_follow_up_date)
+          : null,
         follow_up_status: "SCHEDULED",
-      });
-      setFollowFormOpen(false); await openFollowUps(followLead); await fetchLeads();
-    } catch (err) { setError(messageFrom(err, "Unable to create follow-up.")); }
+      };
+      if (editingFollowUpId !== null) {
+        await api.put(`/follow-ups/${editingFollowUpId}`, payload);
+      } else {
+        await api.post("/follow-ups/", payload);
+      }
+      setFollowFormOpen(false);
+      setEditingFollowUpId(null);
+      setPipelineRefreshKey(value => value + 1);
+      await openFollowUps(followLead);
+      await fetchLeads();
+    } catch (err) { setError(messageFrom(err, "Unable to save follow-up.")); }
     finally { setFollowSaving(false); }
   };
   const updateFollowStatus = async (item: FollowUp, status: "COMPLETED" | "CANCELLED") => {
@@ -732,6 +865,7 @@ export default function Leads() {
     }
     try {
       await api.patch(`/follow-ups/${item.id}/status`, { follow_up_status: status, outcome });
+      setPipelineRefreshKey(value => value + 1);
       if (followLead) await openFollowUps(followLead);
     } catch (err) { setError(messageFrom(err, "Unable to update follow-up.")); }
   };
@@ -797,6 +931,8 @@ export default function Leads() {
       </div>
     </div>
 
+    {canImport && <LeadImportPanel onImported={count => { setSuccess(`${count} leads imported successfully.`); void fetchLeads(); }}/>}
+
     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
       <Stat title="Total Leads" value={stats.total} icon={<Building2 size={20}/>} />
       <Stat title="Open Leads" value={stats.open} icon={<Clock3 size={20}/>} />
@@ -806,14 +942,19 @@ export default function Leads() {
 
     <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
-        <div className="relative"><Search size={17} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"/><input className={`${inputClass} pl-9`} placeholder="Search leads, institution, contact..." value={search} onChange={e => setSearch(e.target.value)}/></div>
-        <select className={inputClass} value={statusFilter} onChange={e => setStatusFilter(e.target.value)}><option value="ALL">All statuses</option>{statuses.map(s => <option key={s} value={s}>{statusLabels[s]}</option>)}</select>
-        <select className={inputClass} value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)}><option value="ALL">All categories</option><option value="SCHOOL">School</option><option value="COLLEGE">College</option></select>
-        <select className={inputClass} value={priorityFilter} onChange={e => setPriorityFilter(e.target.value)}><option value="ALL">All priorities</option><option value="HIGH">High</option><option value="MEDIUM">Medium</option><option value="LOW">Low</option></select>
-        <div><select className={inputClass} value={assignedEmployeeFilter} onChange={e=>setAssignedEmployeeFilter(e.target.value)}><option value="ALL">All assigned employees</option><option value="UNASSIGNED">Unassigned</option>{employees.map(employee=><option key={employee.id} value={employee.id}>{employee.full_name}</option>)}</select>{employeesLoading&&<span className="mt-1 block text-xs text-slate-500">Loading employees...</span>}{employeesError&&<span className="mt-1 block text-xs text-red-600">{employeesError}</span>}</div>
-        <input className={inputClass} maxLength={100} placeholder="Filter by lead source" value={leadSourceFilter} onChange={e=>setLeadSourceFilter(e.target.value)}/>
-        <select className={inputClass} value={followUpStatusFilter} onChange={e=>setFollowUpStatusFilter(e.target.value)}><option value="ALL">Any follow-up status</option><option value="SCHEDULED">Scheduled follow-ups</option><option value="COMPLETED">Completed follow-ups</option><option value="CANCELLED">Cancelled follow-ups</option></select>
-        <select className={inputClass} value={followUpDueFilter} onChange={e=>setFollowUpDueFilter(e.target.value)}><option value="ALL">All follow-up dates</option><option value="UPCOMING">Upcoming follow-ups</option><option value="OVERDUE">Overdue follow-ups</option></select>
+        <div className="relative"><Search size={17} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"/><input className={`${inputClass} pl-9`} placeholder="Search leads, institution, contact..." value={search} onChange={e => {setLeadPage(0);setSearch(e.target.value);}}/></div>
+        <select className={inputClass} value={statusFilter} onChange={e => {setLeadPage(0);setStatusFilter(e.target.value);}}><option value="ALL">All statuses</option>{statuses.map(s => <option key={s} value={s}>{statusLabels[s]}</option>)}</select>
+        <select className={inputClass} value={categoryFilter} onChange={e => {setLeadPage(0);setCategoryFilter(e.target.value);}}><option value="ALL">All categories</option><option value="SCHOOL">School</option><option value="COLLEGE">College</option></select>
+        <select className={inputClass} value={priorityFilter} onChange={e => {setLeadPage(0);setPriorityFilter(e.target.value);}}><option value="ALL">All priorities</option><option value="HIGH">High</option><option value="MEDIUM">Medium</option><option value="LOW">Low</option></select>
+        <div><select className={inputClass} value={assignedEmployeeFilter} onChange={e=>{setLeadPage(0);setAssignedEmployeeFilter(e.target.value);}}><option value="ALL">All assigned employees</option><option value="UNASSIGNED">Unassigned</option>{employees.map(employee=><option key={employee.id} value={employee.id}>{employee.full_name}</option>)}</select>{employeesLoading&&<span className="mt-1 block text-xs text-slate-500">Loading employees...</span>}{employeesError&&<span className="mt-1 block text-xs text-red-600">{employeesError}</span>}</div>
+        <input className={inputClass} maxLength={100} placeholder="Filter by lead source" value={leadSourceFilter} onChange={e=>{setLeadPage(0);setLeadSourceFilter(e.target.value);}}/>
+        <input aria-label="Created from" title="Created from" type="date" className={inputClass} value={createdFromFilter} max={createdToFilter || undefined} onChange={e=>{setLeadPage(0);setCreatedFromFilter(e.target.value);}}/>
+        <input aria-label="Created to" title="Created to" type="date" className={inputClass} value={createdToFilter} min={createdFromFilter || undefined} onChange={e=>{setLeadPage(0);setCreatedToFilter(e.target.value);}}/>
+        <input aria-label="Next follow-up from" title="Next follow-up from" type="date" className={inputClass} value={nextFollowUpFromFilter} max={nextFollowUpToFilter || undefined} onChange={e=>{setLeadPage(0);setNextFollowUpFromFilter(e.target.value);}}/>
+        <input aria-label="Next follow-up to" title="Next follow-up to" type="date" className={inputClass} value={nextFollowUpToFilter} min={nextFollowUpFromFilter || undefined} onChange={e=>{setLeadPage(0);setNextFollowUpToFilter(e.target.value);}}/>
+        <select className={inputClass} value={followUpStatusFilter} onChange={e=>{setLeadPage(0);setFollowUpStatusFilter(e.target.value);}}><option value="ALL">Any follow-up status</option><option value="SCHEDULED">Scheduled follow-ups</option><option value="COMPLETED">Completed follow-ups</option><option value="CANCELLED">Cancelled follow-ups</option></select>
+        <select className={inputClass} value={followUpDueFilter} onChange={e=>{setLeadPage(0);setFollowUpDueFilter(e.target.value);}}><option value="ALL">All follow-up dates</option><option value="UPCOMING">Upcoming follow-ups</option><option value="DUE_TODAY">Due today</option><option value="OVERDUE">Overdue follow-ups</option></select>
+        <select className={inputClass} aria-label="Sort leads" value={sortBy} onChange={e=>{setLeadPage(0);setSortBy(e.target.value as typeof sortBy);}}><option value="NEWEST">Newest first</option><option value="OLDEST">Oldest first</option><option value="NAME">Name A-Z</option><option value="PRIORITY">Highest priority</option></select>
       </div>
     </div>
 
@@ -832,7 +973,7 @@ export default function Leads() {
           <div className="mb-3 rounded-lg border border-blue-100 bg-blue-50/60 px-3 py-2 text-xs text-blue-800">{canWrite?"Drag cards between permitted statuses. Lost requires a reason; Converted must use the conversion workflow.":"Your role has read-only access to the lead pipeline."}</div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6">
           {statuses.map(status=>{
-            const columnLeads=visibleLeads.filter(lead=>lead.lead_status===status);
+            const columnLeads=pageLeads.filter(lead=>lead.lead_status===status);
             return <section key={status} onDragOver={event=>{if(canWrite&&savingStatusLeadId===null){event.preventDefault();setDragOverStatus(status);}}} onDragLeave={event=>{if(event.currentTarget===event.target)setDragOverStatus(null);}} onDrop={event=>dropLeadOnStatus(event,status)} className={`min-h-72 rounded-lg border p-2.5 transition-colors ${dragOverStatus===status?"border-blue-400 bg-blue-50/60":"border-slate-200 bg-slate-50/70"}`}>
               <div className="mb-2 flex items-center justify-between px-1"><h3 className="text-sm font-semibold text-slate-800">{statusLabels[status]}</h3><span className="rounded-full bg-white px-2 py-0.5 text-xs font-semibold text-slate-600">{columnLeads.length}</span></div>
               {status==="CONVERTED"&&<p className="mb-2 px-1 text-[11px] leading-4 text-slate-500">Use the conversion workflow to move a lead here.</p>}
@@ -841,7 +982,7 @@ export default function Leads() {
                   const leadFollowUps=followUpsByLead.get(lead.id)??[];
                   const followUp=summarizeFollowUps(leadFollowUps);
                   const assigned=employees.find(employee=>employee.id===lead.assigned_employee_id);
-                  const followUpLabel=followUp.next?followUpDateTime(followUp.next.interaction_date):dateLabel(lead.next_follow_up_date);
+                  const followUpLabel=followUp.next?followUpDateTime(followUp.next.next_follow_up_date!):dateLabel(lead.next_follow_up_date);
                   return <article key={lead.id} draggable={canWrite&&savingStatusLeadId===null} onDragStart={event=>{setDragLeadId(lead.id);event.dataTransfer.effectAllowed="move";}} onDragEnd={()=>{setDragLeadId(null);setDragOverStatus(null);}} className={`rounded-lg border bg-white p-3 shadow-sm ${followUp.overdue.length>0?"border-l-4 border-l-red-500 border-y-slate-200 border-r-slate-200":lead.priority==="HIGH"?"border-l-4 border-l-rose-400 border-y-slate-200 border-r-slate-200":"border-slate-200"} ${canWrite?"cursor-grab active:cursor-grabbing":""} ${savingStatusLeadId===lead.id?"opacity-60":""}`}>
                     <div className="flex items-start justify-between gap-2"><button type="button" onClick={()=>void openLeadDetails(lead)} className="min-w-0 text-left text-sm font-semibold leading-5 text-slate-900 hover:text-blue-700 hover:underline">{lead.lead_name}</button><span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${lead.priority==="HIGH"?"bg-rose-50 text-rose-700":lead.priority==="LOW"?"bg-slate-100 text-slate-600":"bg-amber-50 text-amber-700"}`}>{lead.priority}</span></div>
                     <p className="mt-1 truncate text-xs text-slate-600">{lead.institution_name||"Prospect"} · {lead.institution_category}</p>
@@ -849,7 +990,8 @@ export default function Leads() {
                     <p className="mt-1 truncate text-xs text-slate-500">Source: {lead.lead_source||"—"}</p>
                     <p className="mt-1 truncate text-xs text-slate-500">Assigned: {assigned?.full_name??(lead.assigned_employee_id?`User #${lead.assigned_employee_id}`:"Unassigned")}</p>
                     <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                      {followUp.overdue.length>0&&<span className="rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-semibold text-red-700">Overdue · {followUpDateTime(followUp.overdue[followUp.overdue.length-1].interaction_date)}</span>}
+                      {followUp.dueToday.length>0&&<span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700">Due today</span>}
+                      {followUp.overdue.length>0&&<span className="rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-semibold text-red-700">Overdue · {followUpDateTime(followUp.overdue[followUp.overdue.length-1].next_follow_up_date!)}</span>}
                       {followUp.upcoming.length>0&&<span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700">Upcoming</span>}
                       <span className="text-[11px] text-slate-500">Next: {followUpLabel}</span>
                     </div>
@@ -870,14 +1012,23 @@ export default function Leads() {
           })}
           </div>
         </div>
-        : <div className="overflow-x-auto"><table className="w-full min-w-[1120px] text-left"><thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr>{["Lead / Institution","Contact","Category","Priority","Status","Next follow-up","Assigned ID","Actions"].map(x=><th key={x} className="px-4 py-4 font-semibold">{x}</th>)}</tr></thead><tbody className="divide-y divide-slate-100">{visibleLeads.map(lead=><tr key={lead.id} className="hover:bg-slate-50">
+        : <div className="overflow-x-auto"><table className="w-full min-w-[1120px] text-left"><thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr>{["Lead / Institution","Contact","Category","Priority","Status","Next follow-up","Assigned Employee","Actions"].map(x=><th key={x} className="px-4 py-4 font-semibold">{x}</th>)}</tr></thead><tbody className="divide-y divide-slate-100">{pageLeads.map(lead=><tr key={lead.id} className="hover:bg-slate-50">
         <td className="px-4 py-4"><button type="button" onClick={()=>void openLeadDetails(lead)} className="text-left font-semibold text-slate-900 hover:text-blue-700 hover:underline" aria-label={`View details for ${lead.lead_name}`}>{lead.lead_name}</button><div className="mt-1 text-xs text-slate-500">{lead.institution_name || (lead.institution_id ? `Institution #${lead.institution_id}` : "Institution not linked")}</div><div className="mt-1 text-xs text-slate-400">Lead #{lead.id}</div></td>
         <td className="px-4 py-4"><div className="text-sm text-slate-700">{lead.contact_person || "—"}</div>{lead.email && <div className="mt-1 flex items-center gap-1 text-xs text-slate-500"><Mail size={12}/>{lead.email}</div>}{lead.contact_number && <div className="mt-1 flex items-center gap-1 text-xs text-slate-500"><Phone size={12}/>{lead.contact_number}</div>}</td>
         <td className="px-4 py-4 text-sm text-slate-600">{lead.institution_category}</td><td className="px-4 py-4"><span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${lead.priority === "HIGH" ? "bg-red-50 text-red-700" : lead.priority === "LOW" ? "bg-slate-100 text-slate-600" : "bg-amber-50 text-amber-700"}`}>{lead.priority}</span></td>
-        <td className="px-4 py-4"><StatusBadge status={lead.lead_status}/></td><td className="px-4 py-4 text-sm text-slate-600">{dateLabel(lead.next_follow_up_date)}</td><td className="px-4 py-4 text-sm text-slate-500">{lead.assigned_employee_id ? `#${lead.assigned_employee_id}` : "Unassigned"}</td>
+        <td className="px-4 py-4"><StatusBadge status={lead.lead_status}/></td><td className="px-4 py-4 text-sm text-slate-600">{dateLabel(lead.next_follow_up_date)}</td><td className="px-4 py-4 text-sm text-slate-500">{lead.assigned_employee_id ? employees.find(employee=>employee.id===lead.assigned_employee_id)?.full_name ?? `User #${lead.assigned_employee_id}` : "Unassigned"}</td>
         <td className="px-4 py-4"><div className="flex flex-wrap gap-1.5"><button onClick={()=>void openLeadDetails(lead)} title="View lead details" className="rounded-md bg-slate-100 p-2 text-slate-700 hover:bg-slate-200"><Eye size={14}/></button>{canWrite && lead.lead_status !== "CONVERTED" && <button onClick={()=>openEdit(lead)} title="Edit lead" className="rounded-md bg-blue-50 p-2 text-blue-700 hover:bg-blue-100"><Pencil size={14}/></button>}{canWrite && !["CONVERTED","LOST"].includes(lead.lead_status) && <button onClick={()=>{setAssignmentLead(lead);setAssignmentUserId(lead.assigned_employee_id?.toString() ?? "");}} title="Assign lead" className="rounded-md bg-violet-50 p-2 text-violet-700 hover:bg-violet-100"><UserRound size={14}/></button>}<button onClick={()=>void openFollowUps(lead)} title="Follow-ups" className="rounded-md bg-emerald-50 p-2 text-emerald-700 hover:bg-emerald-100"><CalendarDays size={14}/></button>{canWrite && availableTransitions[lead.lead_status].length>0 && <button onClick={()=>{setStatusLead(lead);setNextStatus(availableTransitions[lead.lead_status][0]);}} title="Update status" className="rounded-md bg-amber-50 p-2 text-amber-700 hover:bg-amber-100"><ArrowRightLeft size={14}/></button>}{canWrite && lead.lead_status === "PROPOSAL" && <button onClick={()=>openConversion(lead)} title="Convert lead" className="rounded-md bg-green-50 p-2 text-green-700 hover:bg-green-100"><CheckCircle2 size={14}/></button>}</div></td>
       </tr>)}</tbody></table></div>}
     </div>
+
+    {sortedVisibleLeads.length > leadPageSize && <nav aria-label="Lead pages" className="flex items-center justify-between rounded-lg border border-slate-200 bg-white px-4 py-3">
+      <span className="text-sm text-slate-600">Showing {leadPage * leadPageSize + 1} to {Math.min((leadPage + 1) * leadPageSize, sortedVisibleLeads.length)} of {sortedVisibleLeads.length} leads</span>
+      <div className="flex gap-2">
+        <button type="button" disabled={leadPage === 0} onClick={() => setLeadPage(page => page - 1)} className="rounded-md border border-slate-200 px-3 py-1.5 text-sm disabled:opacity-50">Previous</button>
+        <span className="self-center text-sm text-slate-600">Page {leadPage + 1} of {leadPageCount}</span>
+        <button type="button" disabled={leadPage + 1 >= leadPageCount} onClick={() => setLeadPage(page => page + 1)} className="rounded-md border border-slate-200 px-3 py-1.5 text-sm disabled:opacity-50">Next</button>
+      </div>
+    </nav>}
 
     {detailLead && <Modal title={`Lead details — ${detailLead.lead_name}`} onClose={closeLeadDetails} wide>
       <div className="space-y-5">
@@ -897,8 +1048,8 @@ export default function Leads() {
             <DetailItem label="Expected collaboration"><span>{dateLabel(detailLead.expected_collaboration_date)}</span></DetailItem>
             <DetailItem label="Last contact"><span>{dateLabel(detailLead.last_contact_date)}</span></DetailItem>
             <DetailItem label="Next follow-up"><span>{dateLabel(detailLead.next_follow_up_date)}</span></DetailItem>
-            <DetailItem label="Created"><span>{new Date(detailLead.created_at).toLocaleString()}</span></DetailItem>
-            <DetailItem label="Last updated"><span>{new Date(detailLead.updated_at).toLocaleString()}</span></DetailItem>
+            <DetailItem label="Created"><span>{followUpDateTime(detailLead.created_at)}</span></DetailItem>
+            <DetailItem label="Last updated"><span>{followUpDateTime(detailLead.updated_at)}</span></DetailItem>
           </div>
           {detailLead.expected_opportunity && <div className="mt-4"><DetailItem label="Expected opportunity"><span className="whitespace-pre-wrap">{detailLead.expected_opportunity}</span></DetailItem></div>}
           {detailLead.conversion_date && <div className="mt-4"><DetailItem label="Conversion date"><span>{dateLabel(detailLead.conversion_date)}</span></DetailItem></div>}
@@ -923,7 +1074,7 @@ export default function Leads() {
             : detailFollowUps.length === 0 ? <p className="py-2 text-sm text-slate-500">No follow-ups recorded for this lead.</p>
             : <div className="space-y-3">{[...detailFollowUps].sort((a,b)=>new Date(b.interaction_date).getTime()-new Date(a.interaction_date).getTime()).map(item=><article key={item.id} className="rounded-lg border border-slate-100 bg-slate-50/70 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2"><h4 className="text-sm font-semibold text-slate-800">{item.interaction_type.replaceAll("_"," ")}</h4><span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${item.follow_up_status==="SCHEDULED"?"bg-amber-50 text-amber-700":item.follow_up_status==="COMPLETED"?"bg-green-50 text-green-700":"bg-slate-200 text-slate-600"}`}>{item.follow_up_status}</span></div>
-              <p className="mt-1 text-xs text-slate-500">{new Date(item.interaction_date).toLocaleString()}{item.next_follow_up_date ? ` · Next follow-up: ${new Date(item.next_follow_up_date).toLocaleString()}` : ""}</p>
+              <p className="mt-1 text-xs text-slate-500">{followUpDateTime(item.interaction_date)}{item.next_follow_up_date ? ` · Next follow-up: ${followUpDateTime(item.next_follow_up_date)}` : ""}</p>
               {item.notes && <p className="mt-2 whitespace-pre-wrap text-sm text-slate-700">{item.notes}</p>}
               {item.outcome && <p className="mt-2 whitespace-pre-wrap text-sm text-slate-600"><span className="font-medium">Outcome:</span> {item.outcome}</p>}
             </article>)}</div>}
@@ -939,10 +1090,11 @@ export default function Leads() {
               <div className="relative flex w-4 shrink-0 justify-center"><span className="z-10 mt-1.5 h-2.5 w-2.5 rounded-full bg-blue-500"/>{index < detailActivities.length-1 && <span className="absolute top-4 h-full w-px bg-slate-200"/>}</div>
               <div className="min-w-0 flex-1 rounded-lg border border-slate-100 bg-slate-50/70 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-sm font-semibold text-slate-800">{activity.description || `${activity.action.replaceAll("_"," ")} · ${activity.entity_type}`}</p><span className="rounded-full bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-700">{activity.action}</span></div>
-                <p className="mt-1 text-xs text-slate-500">{activity.module_name}{activity.actor_id ? ` · User #${activity.actor_id}` : ""} · {new Date(activity.created_at).toLocaleString()}</p>
+                <p className="mt-1 text-xs text-slate-500">{activity.module_name}{activity.actor_id ? ` · User #${activity.actor_id}` : ""} · {followUpDateTime(activity.created_at)}</p>
               </div>
             </article>)}</div>}
         </section>
+        <RecordDocumentsPanel module="LEAD" recordId={detailLead.id} recordName={detailLead.lead_name} />
       </div>
     </Modal>}
 
@@ -1024,10 +1176,10 @@ export default function Leads() {
       </form>
     </Modal>}
 
-    {followLead && <Modal title={`Follow-ups — ${followLead.lead_name}`} onClose={()=>{setFollowLead(null);setFollowFormOpen(false);}} wide>
-      <div className="mb-4 flex justify-end"><button onClick={()=>{if(!followFormOpen)setFollowForm(createFollowUpFormState(followLead?.assigned_employee_id??null));setFollowFormOpen(value=>!value);}} className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white"><Plus size={15}/> Schedule follow-up</button></div>
-      {followFormOpen && <form onSubmit={createFollowUp} className="mb-5 space-y-3 rounded-lg border border-blue-100 bg-blue-50/50 p-4"><div className="grid grid-cols-1 gap-3 sm:grid-cols-2"><Field label="Interaction type" required><select className={inputClass} value={followForm.interaction_type} onChange={e=>setFollowForm({...followForm,interaction_type:e.target.value})}>{interactionTypes.map(x=><option key={x}>{x}</option>)}</select></Field><Field label="Interaction date & time" required><input required type="datetime-local" className={inputClass} value={followForm.interaction_date} onChange={e=>setFollowForm({...followForm,interaction_date:e.target.value})}/></Field><Field label="Next follow-up date"><input type="datetime-local" className={inputClass} value={followForm.next_follow_up_date} onChange={e=>setFollowForm({...followForm,next_follow_up_date:e.target.value})}/></Field><Field label="Assigned Employee"><select className={inputClass} value={followForm.assigned_user_id} onChange={e=>setFollowForm({...followForm,assigned_user_id:e.target.value})}><option value="">Unassigned</option>{employees.map(employee=><option key={employee.id} value={employee.id}>{employee.full_name} · {employee.role}</option>)}</select>{employeesLoading&&<span className="mt-1 block text-xs text-slate-500">Loading assignable employees...</span>}{employeesError&&<span className="mt-1 block text-xs text-red-600">{employeesError}</span>}</Field></div><Field label="Notes"><textarea rows={2} className="w-full rounded-lg border border-slate-200 p-2 text-sm" value={followForm.notes} onChange={e=>setFollowForm({...followForm,notes:e.target.value})}/></Field><Field label="Outcome (optional until completed)"><textarea rows={2} className="w-full rounded-lg border border-slate-200 p-2 text-sm" value={followForm.outcome} onChange={e=>setFollowForm({...followForm,outcome:e.target.value})}/></Field><div className="flex justify-end gap-2"><button type="button" onClick={()=>setFollowFormOpen(false)} className="rounded-lg border px-3 py-2 text-sm">Cancel</button><button disabled={followSaving} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white">{followSaving?"Saving...":"Save follow-up"}</button></div></form>}
-      {followLoading ? <div className="p-8 text-center text-sm text-slate-500">Loading follow-ups...</div> : followUps.length===0 ? <div className="p-8 text-center text-sm text-slate-500">No follow-up activities recorded for this lead.</div> : <div className="space-y-3">{followUps.map(item=>{const assignedEmployee=employees.find(employee=>employee.id===item.assigned_user_id);const assignedName=assignedEmployee?.full_name??(item.assigned_user_id===null?"Unassigned":`User #${item.assigned_user_id}`);return <div key={item.id} className="rounded-lg border border-slate-200 p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div className="font-semibold text-slate-800">{item.interaction_type.replaceAll("_"," ")}</div><span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${item.follow_up_status==="SCHEDULED"?"bg-amber-50 text-amber-700":item.follow_up_status==="COMPLETED"?"bg-green-50 text-green-700":"bg-slate-100 text-slate-600"}`}>{item.follow_up_status}</span></div><p className="mt-1 text-xs text-slate-500">{new Date(item.interaction_date).toLocaleString()} {item.next_follow_up_date ? `• Next: ${new Date(item.next_follow_up_date).toLocaleString()}` : ""}</p><p className="mt-1 text-xs text-slate-500">Assigned employee: {assignedName}</p>{item.notes && <p className="mt-2 text-sm text-slate-700">{item.notes}</p>}{item.outcome && <p className="mt-1 text-sm text-slate-500">Outcome: {item.outcome}</p>}{item.follow_up_status==="SCHEDULED" && <div className="mt-3 flex gap-2"><button onClick={()=>void updateFollowStatus(item,"COMPLETED")} className="rounded-md bg-green-50 px-3 py-1.5 text-xs font-semibold text-green-700">Complete</button><button onClick={()=>void updateFollowStatus(item,"CANCELLED")} className="rounded-md bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700">Cancel</button></div>}</div>})}</div>}
+    {followLead && <Modal title={`Follow-ups — ${followLead.lead_name}`} onClose={()=>{setFollowLead(null);setFollowFormOpen(false);setEditingFollowUpId(null);}} wide>
+      <div className="mb-4 flex justify-end"><button onClick={()=>{if(followFormOpen){setFollowFormOpen(false);setEditingFollowUpId(null);}else{setEditingFollowUpId(null);setFollowForm(createFollowUpFormState(followLead.assigned_employee_id));setFollowFormOpen(true);}}} className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white"><Plus size={15}/> {followFormOpen?"Close form":"Schedule follow-up"}</button></div>
+      {followFormOpen && <form onSubmit={createFollowUp} className="mb-5 space-y-3 rounded-lg border border-blue-100 bg-blue-50/50 p-4"><p className="text-xs text-slate-500">Date and time values use Asia/Kolkata.</p><div className="grid grid-cols-1 gap-3 sm:grid-cols-2"><Field label="Interaction type" required><select className={inputClass} value={followForm.interaction_type} onChange={e=>setFollowForm({...followForm,interaction_type:e.target.value})}>{interactionTypes.map(x=><option key={x}>{x}</option>)}</select></Field><Field label="Interaction date & time" required><input required type="datetime-local" className={inputClass} value={followForm.interaction_date} onChange={e=>setFollowForm({...followForm,interaction_date:e.target.value})}/></Field><Field label="Next follow-up date"><input type="datetime-local" className={inputClass} value={followForm.next_follow_up_date} onChange={e=>setFollowForm({...followForm,next_follow_up_date:e.target.value})}/></Field><Field label="Assigned Employee"><select className={inputClass} value={followForm.assigned_user_id} onChange={e=>setFollowForm({...followForm,assigned_user_id:e.target.value})}><option value="">Unassigned</option>{employees.map(employee=><option key={employee.id} value={employee.id}>{employee.full_name} · {employee.role}</option>)}</select>{employeesLoading&&<span className="mt-1 block text-xs text-slate-500">Loading assignable employees...</span>}{employeesError&&<span className="mt-1 block text-xs text-red-600">{employeesError}</span>}</Field></div><Field label="Notes"><textarea rows={2} className="w-full rounded-lg border border-slate-200 p-2 text-sm" value={followForm.notes} onChange={e=>setFollowForm({...followForm,notes:e.target.value})}/></Field><Field label="Outcome (optional until completed)"><textarea rows={2} className="w-full rounded-lg border border-slate-200 p-2 text-sm" value={followForm.outcome} onChange={e=>setFollowForm({...followForm,outcome:e.target.value})}/></Field><div className="flex justify-end gap-2"><button type="button" onClick={()=>{setFollowFormOpen(false);setEditingFollowUpId(null);}} className="rounded-lg border px-3 py-2 text-sm">Cancel</button><button disabled={followSaving} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white">{followSaving?"Saving...":editingFollowUpId===null?"Save follow-up":"Update follow-up"}</button></div></form>}
+      {followLoading ? <div className="p-8 text-center text-sm text-slate-500">Loading follow-ups...</div> : followUps.length===0 ? <div className="p-8 text-center text-sm text-slate-500">No follow-up activities recorded for this lead.</div> : <div className="space-y-3">{followUps.map(item=>{const assignedEmployee=employees.find(employee=>employee.id===item.assigned_user_id);const assignedName=assignedEmployee?.full_name??(item.assigned_user_id===null?"Unassigned":`User #${item.assigned_user_id}`);return <div key={item.id} className="rounded-lg border border-slate-200 p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div className="font-semibold text-slate-800">{item.interaction_type.replaceAll("_"," ")}</div><span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${item.follow_up_status==="SCHEDULED"?"bg-amber-50 text-amber-700":item.follow_up_status==="COMPLETED"?"bg-green-50 text-green-700":"bg-slate-100 text-slate-600"}`}>{item.follow_up_status}</span></div><p className="mt-1 text-xs text-slate-500">{followUpDateTime(item.interaction_date)} {item.next_follow_up_date ? `• Next: ${followUpDateTime(item.next_follow_up_date)}` : ""}</p><p className="mt-1 text-xs text-slate-500">Assigned employee: {assignedName}</p>{item.notes && <p className="mt-2 text-sm text-slate-700">{item.notes}</p>}{item.outcome && <p className="mt-1 text-sm text-slate-500">Outcome: {item.outcome}</p>}{item.follow_up_status==="SCHEDULED" && <div className="mt-3 flex gap-2"><button onClick={()=>editFollowUp(item)} className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700"><Pencil size={12}/> Edit / Reschedule</button><button onClick={()=>void updateFollowStatus(item,"COMPLETED")} className="rounded-md bg-green-50 px-3 py-1.5 text-xs font-semibold text-green-700">Complete</button><button onClick={()=>void updateFollowStatus(item,"CANCELLED")} className="rounded-md bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700">Cancel</button></div>}</div>})}</div>}
     </Modal>}
   </div>;
 }

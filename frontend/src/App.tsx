@@ -1,20 +1,25 @@
+import { lazy, Suspense } from "react";
 import { Navigate, Outlet, Route, Routes } from "react-router-dom";
 import { useAuth } from "./context/AuthContext";
 
 // Pages
-import Login from "./pages/Login";
-import Dashboard from "./pages/Dashboard";
-import ChangePassword from "./pages/ChangePassword";
-import Settings from "./pages/Settings";
-import Institutions from "./pages/Institutions";
-import Leads from "./pages/Leads";
-import Trainers from "./pages/Trainers";
-import Assignments from "./pages/Assignments";
-import TrainingPrograms from "./pages/TrainingPrograms";
-import Collaborations from "./pages/Collaborations";
-import Users from "./pages/Users";
-import Reports from "./pages/Reports";
-import Profile from "./pages/Profile";
+const Login = lazy(() => import("./pages/Login"));
+const Dashboard = lazy(() => import("./pages/Dashboard"));
+const ChangePassword = lazy(() => import("./pages/ChangePassword"));
+const Settings = lazy(() => import("./pages/Settings"));
+const Institutions = lazy(() => import("./pages/Institutions"));
+const Leads = lazy(() => import("./pages/Leads"));
+const Trainers = lazy(() => import("./pages/Trainers"));
+const Assignments = lazy(() => import("./pages/Assignments"));
+const TrainingPrograms = lazy(() => import("./pages/TrainingPrograms"));
+const Collaborations = lazy(() => import("./pages/Collaborations"));
+const Agreements = lazy(() => import("./pages/Agreements"));
+const Users = lazy(() => import("./pages/Users"));
+const Reports = lazy(() => import("./pages/Reports"));
+const Documents = lazy(() => import("./pages/Documents"));
+const DocumentAudit = lazy(() => import("./pages/DocumentAudit"));
+const DocumentSecurity = lazy(() => import("./pages/DocumentSecurity"));
+const Profile = lazy(() => import("./pages/Profile"));
 
 // Layout Components
 import MainLayout from "./components/layout/MainLayout";
@@ -24,12 +29,15 @@ import PublicRoute from "./components/layout/PublicRoute";
 type Role =
   | "ADMIN"
   | "MANAGEMENT"
+  | "REGIONAL_MANAGER"
+  | "INSTITUTIONAL_COORDINATOR"
   | "EMPLOYEE"
   | "TRAINER_COORDINATOR"
   | "TRAINER";
 
 interface RoleRouteProps {
   allowedRoles: Role[];
+  unauthorizedPath?: string;
 }
 
 // Keep role normalization consistent with the sidebar.
@@ -40,7 +48,7 @@ function normalizeRole(role: string | undefined): string {
     .replace(/[\s-]+/g, "_");
 }
 
-function RoleRoute({ allowedRoles }: RoleRouteProps) {
+function RoleRoute({ allowedRoles, unauthorizedPath = "/dashboard" }: RoleRouteProps) {
   const { user, isLoading } = useAuth();
 
   if (isLoading) {
@@ -56,7 +64,7 @@ function RoleRoute({ allowedRoles }: RoleRouteProps) {
   const userRole = normalizeRole(user?.role);
 
   if (!allowedRoles.includes(userRole as Role)) {
-    return <Navigate to="/dashboard" replace />;
+    return <Navigate to={unauthorizedPath} replace />;
   }
 
   return <Outlet />;
@@ -64,6 +72,13 @@ function RoleRoute({ allowedRoles }: RoleRouteProps) {
 
 function App() {
   return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-[50vh] items-center justify-center">
+          <p className="text-sm text-slate-500">Loading page...</p>
+        </div>
+      }
+    >
     <Routes>
       {/* PUBLIC ROUTES */}
       <Route element={<PublicRoute />}>
@@ -86,6 +101,7 @@ function App() {
                 allowedRoles={[
                   "ADMIN",
                   "MANAGEMENT",
+                  "REGIONAL_MANAGER",
                   "EMPLOYEE",
                   "TRAINER_COORDINATOR",
                 ]}
@@ -99,7 +115,7 @@ function App() {
           <Route
             element={
               <RoleRoute
-                allowedRoles={["ADMIN", "MANAGEMENT", "EMPLOYEE"]}
+                allowedRoles={["ADMIN", "MANAGEMENT", "REGIONAL_MANAGER", "EMPLOYEE"]}
               />
             }
           >
@@ -110,10 +126,12 @@ function App() {
           <Route
             element={
               <RoleRoute
+                unauthorizedPath="/profile"
                 allowedRoles={[
                   "ADMIN",
                   "MANAGEMENT",
                   "TRAINER_COORDINATOR",
+                  "EMPLOYEE",
                 ]}
               />
             }
@@ -128,12 +146,25 @@ function App() {
                 allowedRoles={[
                   "ADMIN",
                   "MANAGEMENT",
+                  "EMPLOYEE",
+                  "REGIONAL_MANAGER",
                   "TRAINER_COORDINATOR",
                 ]}
               />
             }
           >
             <Route path="/collaborations" element={<Collaborations />} />
+          </Route>
+
+          {/* Agreement Management */}
+          <Route
+            element={
+              <RoleRoute
+                allowedRoles={["ADMIN", "MANAGEMENT", "REGIONAL_MANAGER", "EMPLOYEE", "TRAINER_COORDINATOR"]}
+              />
+            }
+          >
+            <Route path="/agreements" element={<Agreements />} />
           </Route>
 
           {/* Assignments */}
@@ -143,6 +174,7 @@ function App() {
                 allowedRoles={[
                   "ADMIN",
                   "MANAGEMENT",
+                  "REGIONAL_MANAGER",
                   "EMPLOYEE",
                   "TRAINER_COORDINATOR",
                   "TRAINER",
@@ -169,6 +201,25 @@ function App() {
             <Route path="/training-programs" element={<TrainingPrograms />} />
           </Route>
 
+          {/* Central Document Library */}
+          <Route
+            element={
+              <RoleRoute
+                allowedRoles={[
+                  "ADMIN",
+                  "MANAGEMENT",
+                  "REGIONAL_MANAGER",
+                  "INSTITUTIONAL_COORDINATOR",
+                  "EMPLOYEE",
+                  "TRAINER_COORDINATOR",
+                  "TRAINER",
+                ]}
+              />
+            }
+          >
+            <Route path="/documents" element={<Documents />} />
+          </Route>
+
           {/* Reports */}
           <Route
             element={
@@ -176,6 +227,7 @@ function App() {
                 allowedRoles={[
                   "ADMIN",
                   "MANAGEMENT",
+                  "REGIONAL_MANAGER",
                   "EMPLOYEE",
                   "TRAINER_COORDINATOR",
                   "TRAINER",
@@ -184,6 +236,16 @@ function App() {
             }
           >
             <Route path="/reports" element={<Reports />} />
+          </Route>
+
+          {/* Document Audit - ADMIN / MANAGEMENT ONLY */}
+          <Route element={<RoleRoute allowedRoles={["ADMIN", "MANAGEMENT"]} />}>
+            <Route path="/document-audit" element={<DocumentAudit />} />
+          </Route>
+
+          {/* Document Security - ADMIN / MANAGEMENT ONLY */}
+          <Route element={<RoleRoute allowedRoles={["ADMIN", "MANAGEMENT"]} />}>
+            <Route path="/document-security" element={<DocumentSecurity />} />
           </Route>
 
           {/* User Management - ADMIN ONLY */}
@@ -203,6 +265,7 @@ function App() {
         element={<Navigate to="/dashboard" replace />}
       />
     </Routes>
+    </Suspense>
   );
 }
 

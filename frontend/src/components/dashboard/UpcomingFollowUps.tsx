@@ -11,7 +11,11 @@ export interface DashboardFollowUp {
   notes?: string | null;
 }
 
-const formatDate = (value: string) => new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+const formatDate = (value: string) => new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "short",
+  timeZone: "Asia/Kolkata",
+}).format(new Date(value));
 
 export default function UpcomingFollowUps({ records, loading }: { records: DashboardFollowUp[]; loading: boolean }) {
   return (

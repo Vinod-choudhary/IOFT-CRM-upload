@@ -1,3 +1,4 @@
+import RecordDocumentsPanel from "../components/documents/RecordDocumentsPanel";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
@@ -1397,6 +1398,7 @@ export default function Collaborations() {
                           </div>
                         ))}
                       </dl>
+                      <RecordDocumentsPanel module={isSchool ? "SCHOOL_PARTNERSHIP" : "COLLEGE_ENGAGEMENT"} recordId={record.id} recordName={name ?? "collaboration"} />
                     </section>
                   </div>
                 );

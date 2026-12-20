@@ -30,6 +30,7 @@ class UserLoginResponse(BaseModel):
     full_name: str
     email: EmailStr
     role: str
+    photo_url: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
 

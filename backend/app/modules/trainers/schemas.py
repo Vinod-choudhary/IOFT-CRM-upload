@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime, time
 from typing import Literal, Optional, Annotated
 
 from pydantic import (
@@ -20,6 +20,7 @@ TrainerType = Literal[
     "EXTERNAL",
     "FREELANCE",
 ]
+TrainerLifecycleStatus = Literal["ACTIVE", "INACTIVE", "ARCHIVED"]
 
 
 # ============================================================
@@ -76,6 +77,14 @@ class TrainerBase(BaseModel):
     email: Optional[EmailStr] = None
 
     phone: Optional[TrainerPhone] = None
+    alternate_phone: Optional[TrainerPhone] = None
+    city: Optional[str] = Field(default=None, max_length=100)
+    state: Optional[str] = Field(default=None, max_length=100)
+    country: Optional[str] = Field(default=None, max_length=100)
+    address: Optional[str] = Field(default=None, max_length=5000)
+    organisation: Optional[str] = Field(default=None, max_length=200)
+    designation: Optional[str] = Field(default=None, max_length=150)
+    specialisation: Optional[str] = Field(default=None, max_length=150)
 
     trainer_type: TrainerType = "EXTERNAL"
 
@@ -87,6 +96,7 @@ class TrainerBase(BaseModel):
     )
 
     bio: Optional[TrainerBio] = None
+    internal_notes: Optional[str] = Field(default=None, max_length=10000)
 
 
 # ============================================================
@@ -105,13 +115,30 @@ class TrainerCreate(TrainerBase):
         gt=0,
     )
 
+    create_linked_user: bool = False
+    linked_user_password: Optional[str] = Field(
+        default=None,
+        min_length=8,
+        max_length=128,
+    )
+
     @model_validator(mode="after")
-    def require_user_for_internal(self):
-        if self.trainer_type == "INTERNAL" and self.user_id is None:
-            raise ValueError("An internal trainer must be linked to an existing CRM TRAINER user account.")
-        if self.trainer_type in ("EXTERNAL", "FREELANCE") and self.user_id is not None:
-            raise ValueError("External and freelance trainers cannot have a linked CRM user account.")
+    def validate_linked_user_creation(self):
+        if self.create_linked_user:
+            if self.user_id is not None:
+                raise ValueError(
+                    "Select an existing user or create a new one, not both."
+                )
+            if not self.email:
+                raise ValueError(
+                    "An email address is required when creating a linked CRM user."
+                )
+            if not self.linked_user_password:
+                raise ValueError(
+                    "A password is required when creating a linked CRM user."
+                )
         return self
+
 
 
 # ============================================================
@@ -137,6 +164,14 @@ class TrainerUpdate(BaseModel):
     email: Optional[EmailStr] = None
 
     phone: Optional[TrainerPhone] = None
+    alternate_phone: Optional[TrainerPhone] = None
+    city: Optional[str] = Field(default=None, max_length=100)
+    state: Optional[str] = Field(default=None, max_length=100)
+    country: Optional[str] = Field(default=None, max_length=100)
+    address: Optional[str] = Field(default=None, max_length=5000)
+    organisation: Optional[str] = Field(default=None, max_length=200)
+    designation: Optional[str] = Field(default=None, max_length=150)
+    specialisation: Optional[str] = Field(default=None, max_length=150)
 
     trainer_type: Optional[TrainerType] = None
 
@@ -147,6 +182,36 @@ class TrainerUpdate(BaseModel):
         ge=0,
     )
 
+    bio: Optional[TrainerBio] = None
+    internal_notes: Optional[str] = Field(default=None, max_length=10000)
+
+
+class TrainerSelfUpdate(BaseModel):
+    """
+    Allows a trainer to update permitted personal and professional
+    profile information only.
+
+    Administrative and employment-related fields are intentionally excluded.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    full_name: Optional[TrainerName] = None
+    email: Optional[EmailStr] = None
+    phone: Optional[TrainerPhone] = None
+    alternate_phone: Optional[TrainerPhone] = None
+
+    city: Optional[str] = Field(default=None, max_length=100)
+    state: Optional[str] = Field(default=None, max_length=100)
+    country: Optional[str] = Field(default=None, max_length=100)
+    address: Optional[str] = Field(default=None, max_length=5000)
+
+    organisation: Optional[str] = Field(default=None, max_length=200)
+    designation: Optional[str] = Field(default=None, max_length=150)
+    specialisation: Optional[str] = Field(default=None, max_length=150)
+
+    qualification: Optional[TrainerQualification] = None
+    experience_years: Optional[int] = Field(default=None, ge=0)
     bio: Optional[TrainerBio] = None
 
 
@@ -162,6 +227,11 @@ class TrainerStatusUpdate(BaseModel):
     is_active: bool
 
 
+class TrainerLifecycleUpdate(BaseModel):
+    lifecycle_status: TrainerLifecycleStatus
+    archive_reason: Optional[str] = Field(default=None, max_length=5000)
+
+
 # ============================================================
 # TRAINER RESPONSE SCHEMA
 # ============================================================
@@ -174,6 +244,7 @@ class TrainerResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    trainer_code: str
 
     user_id: Optional[int] = None
 
@@ -182,6 +253,14 @@ class TrainerResponse(BaseModel):
     email: Optional[str] = None
 
     phone: Optional[str] = None
+    alternate_phone: Optional[str] = None
+    city: Optional[str] = None
+    state: Optional[str] = None
+    country: Optional[str] = None
+    address: Optional[str] = None
+    organisation: Optional[str] = None
+    designation: Optional[str] = None
+    specialisation: Optional[str] = None
 
     trainer_type: str
 
@@ -192,6 +271,20 @@ class TrainerResponse(BaseModel):
     bio: Optional[str] = None
 
     is_active: bool
+    lifecycle_status: str
+    archived_at: Optional[datetime] = None
+    archived_by_id: Optional[int] = None
+    archive_reason: Optional[str] = None
+    internal_notes: Optional[str] = None
+    created_by_id: Optional[int] = None
+    created_by_name: Optional[str] = None
+    photo_url: Optional[str] = None
+    linked_user_name: Optional[str] = None
+    linked_user_email: Optional[str] = None
+    linked_user_role: Optional[str] = None
+    linked_user_is_active: Optional[bool] = None
+    skills: list["TrainerSkillSummary"] = Field(default_factory=list)
+    availability: list["TrainerAvailabilitySummary"] = Field(default_factory=list)
 
     created_at: datetime
 
@@ -214,6 +307,97 @@ class TrainerListResponse(BaseModel):
     limit: int = 100
 
     trainers: list[TrainerResponse]
+
+
+class TrainerSelfResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    trainer_code: str
+    full_name: str
+    photo_url: Optional[str] = None
+    email: Optional[str] = None
+    phone: Optional[str] = None
+    alternate_phone: Optional[str] = None
+    city: Optional[str] = None
+    state: Optional[str] = None
+    country: Optional[str] = None
+    address: Optional[str] = None
+    organisation: Optional[str] = None
+    designation: Optional[str] = None
+    specialisation: Optional[str] = None
+    trainer_type: str
+    qualification: Optional[str] = None
+    experience_years: int
+    bio: Optional[str] = None
+    is_active: bool
+    lifecycle_status: str
+    created_by_id: Optional[int] = None
+    created_by_name: Optional[str] = None
+    linked_user_name: Optional[str] = None
+    linked_user_email: Optional[str] = None
+    linked_user_role: Optional[str] = None
+    linked_user_is_active: Optional[bool] = None
+    skills: list["TrainerSkillSummary"] = Field(default_factory=list)
+    availability: list["TrainerAvailabilitySummary"] = Field(default_factory=list)
+    created_at: datetime
+    updated_at: datetime
+
+
+class TrainerAssignmentHistoryItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    training_program_id: int
+    batch_id: Optional[int] = None
+    training_session_id: Optional[int] = None
+    assignment_title: str
+    start_date: date
+    end_date: Optional[date] = None
+    assignment_status: str
+    created_at: datetime
+
+
+class TrainerAssignmentHistoryResponse(BaseModel):
+    total: int
+    skip: int = 0
+    limit: int = 100
+    assignments: list[TrainerAssignmentHistoryItem]
+
+
+class TrainerSkillSummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    skill_name: str
+    technical_domain: Optional[str] = None
+    proficiency_level: Optional[str] = None
+
+
+class TrainerAvailabilitySummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    day_of_week: str
+    start_time: time
+    end_time: time
+    is_available: bool
+
+
+class TrainerSelfQualificationResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    trainer_id: int
+    record_type: str
+    title: str
+    issuing_organisation: Optional[str] = None
+    credential_number: Optional[str] = None
+    issued_on: Optional[date] = None
+    expires_on: Optional[date] = None
+    notes: Optional[str] = None
+    supporting_document_id: Optional[int] = None
+    created_at: datetime
 
 
 # ============================================================
@@ -243,6 +427,34 @@ class TrainerFilter(BaseModel):
         default=None,
         max_length=255,
     )
+    search: Optional[str] = Field(default=None, max_length=150)
+    lifecycle_status: Optional[TrainerLifecycleStatus] = None
+    city: Optional[str] = Field(default=None, max_length=100)
+    state: Optional[str] = Field(default=None, max_length=100)
+    country: Optional[str] = Field(default=None, max_length=100)
+    location: Optional[str] = Field(default=None, max_length=150)
+    skill_name: Optional[str] = Field(default=None, max_length=150)
+    technical_domain: Optional[str] = Field(default=None, max_length=150)
+    availability_day: Optional[
+        Literal[
+            "MONDAY",
+            "TUESDAY",
+            "WEDNESDAY",
+            "THURSDAY",
+            "FRIDAY",
+            "SATURDAY",
+            "SUNDAY",
+        ]
+    ] = None
+    availability_is_available: Optional[bool] = None
+    sort_by: Literal[
+        "full_name",
+        "trainer_code",
+        "created_at",
+        "experience_years",
+        "city",
+    ] = "created_at"
+    sort_order: Literal["asc", "desc"] = "desc"
 
     @classmethod
     def validate_experience_range(cls, values):

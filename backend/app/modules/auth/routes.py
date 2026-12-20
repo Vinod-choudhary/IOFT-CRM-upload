@@ -185,6 +185,7 @@ def login(
             full_name=user.full_name,
             email=user.email,
             role=user.role.name,
+            photo_url=user.photo_url,
         ),
     )
 
@@ -217,6 +218,7 @@ def get_my_profile(
         full_name=current_user.full_name,
         email=current_user.email,
         role=current_user.role.name,
+        photo_url=current_user.photo_url,
     )
 
 

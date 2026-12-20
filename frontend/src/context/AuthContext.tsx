@@ -13,6 +13,7 @@ export interface User {
   full_name: string;
   email: string;
   role: string;
+  photo_url?: string | null;
 }
 
 interface LoginResponse {
@@ -27,6 +28,7 @@ interface AuthContextType {
   isLoading: boolean;
   login: (email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
+  refreshUser: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -34,6 +36,12 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+
+  const refreshUser = async (): Promise<void> => {
+    const response = await api.get<User>("/auth/me");
+    setUser(response.data);
+    localStorage.setItem("ioft_user", JSON.stringify(response.data));
+  };
 
   // ==========================================================
   // 1. VALIDATE EXISTING SESSION
@@ -144,6 +152,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         isLoading,
         login,
         logout,
+        refreshUser,
       }}
     >
       {children}

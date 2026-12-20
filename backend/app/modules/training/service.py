@@ -9,11 +9,16 @@ from app.modules.training.training_program import TrainingProgram
 from app.modules.training.batch import Batch
 from app.modules.training.training_session import TrainingSession
 from app.modules.training.trainer_assignment import TrainerAssignment
+from app.modules.training.attendance import TrainingAttendance
+from app.modules.collaborations.school_partnership_academic_year import SchoolPartnershipAcademicYear
+from app.modules.collaborations.college_engagement import CollegeEngagement
 
 from app.modules.trainers.trainer import Trainer
 from app.modules.trainers.trainer_availability import TrainerAvailability
 from app.modules.institutions.institution import Institution
 from app.modules.users.user import User
+from app.modules.notifications.service import notification_service
+from app.core.geographic_access import apply_geographic_scope, role_name
 
 
 # ============================================================
@@ -23,6 +28,20 @@ from app.modules.users.user import User
 PROGRAM_STATUSES = {
     "DRAFT": {"ACTIVE", "CANCELLED"},
     "ACTIVE": {"COMPLETED", "CANCELLED"},
+    "COMPLETED": set(),
+    "CANCELLED": set(),
+}
+
+BATCH_STATUSES = {
+    "PLANNED": {"ACTIVE", "CANCELLED"},
+    "ACTIVE": {"COMPLETED", "CANCELLED"},
+    "COMPLETED": set(),
+    "CANCELLED": set(),
+}
+
+SESSION_STATUSES = {
+    "SCHEDULED": {"ONGOING", "COMPLETED", "CANCELLED"},
+    "ONGOING": {"COMPLETED", "CANCELLED"},
     "COMPLETED": set(),
     "CANCELLED": set(),
 }
@@ -38,6 +57,33 @@ ASSIGNMENT_STATUSES = {
 # ============================================================
 # COMMON HELPERS
 # ============================================================
+
+def _notify_assignment_user(db: Session, assignment: TrainerAssignment, trainer_id: int, title: str, category: str, event_key: str) -> bool:
+    """Notify the active login account linked to a trainer profile."""
+    trainer = db.query(Trainer).filter(Trainer.id == trainer_id).first()
+    if trainer is None or trainer.user_id is None:
+        return False
+    recipient = db.query(User).filter(User.id == trainer.user_id, User.is_active.is_(True)).first()
+    if recipient is None:
+        return False
+    program = db.query(TrainingProgram).filter(TrainingProgram.id == assignment.training_program_id).first()
+    program_name = program.program_name if program else "your training program"
+    date_text = assignment.start_date.strftime("%d %b %Y")
+    if assignment.end_date is not None:
+        date_text += f" to {assignment.end_date.strftime('%d %b %Y')}"
+    return notification_service.create_notification(
+        db,
+        recipient_user_id=recipient.id,
+        title=title,
+        message=(f"{assignment.assignment_title} for {program_name} is scheduled from {date_text}. "
+                 f"Assignment status: {assignment.assignment_status.replace('_', ' ').title()}."),
+        category=category,
+        related_entity_type="TRAINER_ASSIGNMENT",
+        related_entity_id=assignment.id,
+        dedupe_key=(f"trainer-assignment:{assignment.id}:{event_key}:user:{recipient.id}:"
+                    f"{datetime.now(timezone.utc).isoformat(timespec='microseconds')}"),
+    )
+
 
 def save_record(db: Session, record):
     try:
@@ -90,6 +136,17 @@ def _trainer_profile_id(db: Session, current_user: User) -> int | None:
 
 
 def _scope_program_query(db: Session, query, current_user: User | None):
+    role = role_name(current_user)
+    if role == "REGIONAL_MANAGER":
+        scoped_institutions = apply_geographic_scope(
+            db.query(Institution), Institution, db, current_user
+        ).with_entities(Institution.id)
+        return query.filter(TrainingProgram.institution_id.in_(scoped_institutions))
+    if role in {"EMPLOYEE", "INSTITUTIONAL_COORDINATOR"}:
+        assigned_institutions = db.query(Institution.id).filter(
+            Institution.assigned_employee_id == current_user.id
+        )
+        return query.filter(TrainingProgram.institution_id.in_(assigned_institutions))
     if not _trainer_user(current_user):
         return query
     trainer_id = _trainer_profile_id(db, current_user)
@@ -102,6 +159,12 @@ def _scope_program_query(db: Session, query, current_user: User | None):
 
 
 def _scope_batch_query(db: Session, query, current_user: User | None):
+    role = role_name(current_user)
+    if role in {"REGIONAL_MANAGER", "EMPLOYEE", "INSTITUTIONAL_COORDINATOR"}:
+        scoped_programs = _scope_program_query(
+            db, db.query(TrainingProgram), current_user
+        ).with_entities(TrainingProgram.id)
+        return query.filter(Batch.training_program_id.in_(scoped_programs))
     if not _trainer_user(current_user):
         return query
     trainer_id = _trainer_profile_id(db, current_user)
@@ -113,29 +176,25 @@ def _scope_batch_query(db: Session, query, current_user: User | None):
     )
     assigned_session_batch_ids = (
         db.query(TrainingSession.batch_id)
-        .join(
-            TrainerAssignment,
-            TrainerAssignment.training_session_id == TrainingSession.id,
-        )
+        .join(TrainerAssignment, TrainerAssignment.training_session_id == TrainingSession.id)
         .filter(TrainerAssignment.trainer_id == trainer_id)
     )
-    return query.filter(
-        or_(
-            Batch.id.in_(assigned_batch_ids),
-            Batch.id.in_(assigned_session_batch_ids),
-        )
-    )
+    return query.filter(or_(Batch.id.in_(assigned_batch_ids), Batch.id.in_(assigned_session_batch_ids)))
 
 
 def _scope_session_query(db: Session, query, current_user: User | None):
+    role = role_name(current_user)
+    if role in {"REGIONAL_MANAGER", "EMPLOYEE", "INSTITUTIONAL_COORDINATOR"}:
+        scoped_batches = _scope_batch_query(
+            db, db.query(Batch), current_user
+        ).with_entities(Batch.id)
+        return query.filter(TrainingSession.batch_id.in_(scoped_batches))
     if not _trainer_user(current_user):
         return query
     trainer_id = _trainer_profile_id(db, current_user)
     if trainer_id is None:
         return query.filter(False)
-    assigned_session_ids = db.query(
-        TrainerAssignment.training_session_id
-    ).filter(
+    assigned_session_ids = db.query(TrainerAssignment.training_session_id).filter(
         TrainerAssignment.trainer_id == trainer_id,
         TrainerAssignment.training_session_id.isnot(None),
     )
@@ -143,17 +202,94 @@ def _scope_session_query(db: Session, query, current_user: User | None):
         TrainerAssignment.trainer_id == trainer_id,
         TrainerAssignment.batch_id.isnot(None),
     )
-    return query.filter(
-        or_(
-            TrainingSession.id.in_(assigned_session_ids),
-            TrainingSession.batch_id.in_(assigned_batch_ids),
-        )
-    )
+    return query.filter(or_(TrainingSession.id.in_(assigned_session_ids), TrainingSession.batch_id.in_(assigned_batch_ids)))
 
 
 # ============================================================
 # TRAINING PROGRAM SERVICES
 # ============================================================
+
+def validate_program_collaboration(
+    db: Session,
+    institution_id: int | None,
+    school_partnership_academic_year_id: int | None,
+    college_engagement_id: int | None,
+    program_start_date: date | None = None,
+    program_end_date: date | None = None,
+):
+    if school_partnership_academic_year_id and college_engagement_id:
+        raise HTTPException(
+            400,
+            "A training program must belong to either a school partnership academic year or a college engagement, not both.",
+        )
+
+    if school_partnership_academic_year_id:
+        academic_year = get_or_404(
+            db, SchoolPartnershipAcademicYear,
+            school_partnership_academic_year_id,
+            "School partnership academic year",
+        )
+        partnership = academic_year.partnership
+        if not academic_year.is_active or not partnership.is_active:
+            raise HTTPException(400, "The selected school partnership academic year is inactive.")
+        if partnership.partnership_status not in {"ACTIVE", "PAUSED"}:
+            raise HTTPException(400, "The selected school partnership is closed.")
+        expected_institution_id = partnership.institution_id
+        if institution_id is not None and institution_id != expected_institution_id:
+            raise HTTPException(400, "The selected academic year belongs to a different institution.")
+        if program_start_date is not None and program_start_date < academic_year.start_date:
+            raise HTTPException(400, "Training program cannot start before the selected academic year.")
+        if academic_year.end_date is not None and program_end_date is not None and program_end_date > academic_year.end_date:
+            raise HTTPException(400, "Training program must remain within the selected academic year dates.")
+        return expected_institution_id
+
+    if college_engagement_id:
+        engagement = get_or_404(db, CollegeEngagement, college_engagement_id, "College engagement")
+        if not engagement.is_active or engagement.engagement_status in {"COMPLETED", "CANCELLED"}:
+            raise HTTPException(400, "The selected college engagement is inactive or closed.")
+        institution = get_or_404(db, Institution, engagement.institution_id, "Institution")
+        if institution.institution_type != "COLLEGE":
+            raise HTTPException(400, "A college engagement must belong to a college institution.")
+        if institution_id is not None and institution_id != engagement.institution_id:
+            raise HTTPException(400, "The selected engagement belongs to a different institution.")
+        if program_start_date is not None and program_start_date < engagement.start_date:
+            raise HTTPException(400, "Training program cannot start before the selected college engagement.")
+        if engagement.end_date is not None and program_end_date is not None and program_end_date > engagement.end_date:
+            raise HTTPException(400, "Training program must remain within the selected college engagement dates.")
+        return engagement.institution_id
+
+    # Compatibility path for programs created before collaboration linking was introduced.
+    return institution_id
+
+
+def get_program_progress(db: Session, program_id: int, current_user: User | None = None):
+    program = get_program(db, program_id, current_user)
+    batch_query = _scope_batch_query(db, db.query(Batch), current_user).filter(
+        Batch.training_program_id == program.id
+    )
+    batches = batch_query.all()
+    batch_ids = [batch.id for batch in batches]
+    sessions = []
+    if batch_ids:
+        session_query = _scope_session_query(db, db.query(TrainingSession), current_user)
+        sessions = session_query.filter(TrainingSession.batch_id.in_(batch_ids)).all()
+    total_sessions = len(sessions)
+    completed_sessions = sum(1 for session in sessions if session.session_status == "COMPLETED")
+    cancelled_sessions = sum(1 for session in sessions if session.session_status == "CANCELLED")
+    progress = round((completed_sessions / total_sessions) * 100, 2) if total_sessions else 0.0
+    return {
+        "program_id": program.id,
+        "total_batches": len(batches),
+        "active_batches": sum(1 for batch in batches if batch.batch_status == "ACTIVE"),
+        "completed_batches": sum(1 for batch in batches if batch.batch_status == "COMPLETED"),
+        "expected_student_count": sum(batch.expected_student_count for batch in batches),
+        "actual_student_count": sum(batch.actual_student_count for batch in batches),
+        "total_sessions": total_sessions,
+        "completed_sessions": completed_sessions,
+        "cancelled_sessions": cancelled_sessions,
+        "progress_percentage": progress,
+    }
+
 
 def create_program(db: Session, data, current_user: User):
     if db.query(TrainingProgram).filter(
@@ -161,22 +297,30 @@ def create_program(db: Session, data, current_user: User):
     ).first():
         raise HTTPException(409, "Program code already exists.")
 
-    if data.institution_id is not None:
-        institution = get_or_404(
-            db, Institution, data.institution_id, "Institution"
+    if bool(data.school_partnership_academic_year_id) == bool(data.college_engagement_id):
+        raise HTTPException(
+            400,
+            "A new training program must be linked to exactly one school partnership academic year or college engagement.",
         )
 
+    validate_date_range(data.start_date or date.min, data.end_date, "Program")
+    resolved_institution_id = validate_program_collaboration(
+        db,
+        data.institution_id,
+        data.school_partnership_academic_year_id,
+        data.college_engagement_id,
+        data.start_date,
+        data.end_date,
+    )
+    if resolved_institution_id is not None:
+        institution = get_or_404(db, Institution, resolved_institution_id, "Institution")
         if not institution.is_active:
             raise HTTPException(400, "Institution is inactive.")
 
-    validate_date_range(
-        data.start_date or date.min,
-        data.end_date,
-        "Program",
-    )
-
+    program_data = data.model_dump()
+    program_data["institution_id"] = resolved_institution_id
     program = TrainingProgram(
-        **data.model_dump(),
+        **program_data,
         created_by_id=current_user.id,
         is_active=True,
     )
@@ -275,9 +419,24 @@ def update_program(db: Session, program_id: int, data):
         if existing:
             raise HTTPException(409, "Program code already exists.")
 
-    institution_id = updates.get(
-        "institution_id", program.institution_id
+    institution_id = updates.get("institution_id", program.institution_id)
+    school_year_id = updates.get(
+        "school_partnership_academic_year_id",
+        program.school_partnership_academic_year_id,
     )
+    college_engagement_id = updates.get(
+        "college_engagement_id", program.college_engagement_id
+    )
+    institution_id = validate_program_collaboration(
+        db,
+        institution_id,
+        school_year_id,
+        college_engagement_id,
+        updates.get("start_date", program.start_date),
+        updates.get("end_date", program.end_date),
+    )
+    if school_year_id or college_engagement_id:
+        updates["institution_id"] = institution_id
 
     if institution_id is not None:
         institution = get_or_404(
@@ -386,6 +545,9 @@ def create_batch(db: Session, data):
         program, data.start_date, data.end_date
     )
 
+    if data.actual_student_count > data.capacity:
+        raise HTTPException(400, "Actual student count cannot exceed batch capacity.")
+
     if db.query(Batch).filter(
         Batch.batch_code == data.batch_code
     ).first():
@@ -482,6 +644,11 @@ def update_batch(db: Session, batch_id: int, data):
 
     validate_batch_dates(program, start_date, end_date)
 
+    new_capacity = updates.get("capacity", batch.capacity)
+    new_actual_count = updates.get("actual_student_count", batch.actual_student_count)
+    if new_actual_count > new_capacity:
+        raise HTTPException(400, "Actual student count cannot exceed batch capacity.")
+
     if "batch_code" in updates:
         duplicate = db.query(Batch).filter(
             Batch.batch_code == updates["batch_code"],
@@ -499,6 +666,12 @@ def update_batch(db: Session, batch_id: int, data):
 
 def update_batch_status(db: Session, batch_id: int, new_status: str):
     batch = get_batch(db, batch_id)
+
+    if new_status != batch.batch_status and new_status not in BATCH_STATUSES.get(batch.batch_status, set()):
+        raise HTTPException(
+            400,
+            f"Cannot change batch status from {batch.batch_status} to {new_status}.",
+        )
 
     program = get_program(db, batch.training_program_id)
 
@@ -567,6 +740,66 @@ def check_session_overlap(
             409,
             "This session overlaps another session in the same batch.",
         )
+
+
+def _notify_assigned_trainers_of_session_change(
+    db: Session,
+    session: TrainingSession,
+    *,
+    change_label: str,
+) -> int:
+    """Notify linked trainer accounts when an assigned session changes."""
+    batch = db.query(Batch).filter(Batch.id == session.batch_id).first()
+    if batch is None:
+        return 0
+
+    assignments = (
+        db.query(TrainerAssignment)
+        .join(Trainer, Trainer.id == TrainerAssignment.trainer_id)
+        .filter(
+            TrainerAssignment.assignment_status.in_(("ASSIGNED", "IN_PROGRESS")),
+            Trainer.lifecycle_status == "ACTIVE",
+            or_(
+                TrainerAssignment.training_session_id == session.id,
+                TrainerAssignment.batch_id == session.batch_id,
+                and_(
+                    TrainerAssignment.batch_id.is_(None),
+                    TrainerAssignment.training_session_id.is_(None),
+                    TrainerAssignment.training_program_id == batch.training_program_id,
+                ),
+            ),
+        )
+        .all()
+    )
+
+    recipients = {}
+    for assignment in assignments:
+        trainer = assignment.trainer
+        user = trainer.user if trainer is not None else None
+        if user is not None and user.is_active:
+            recipients[user.id] = user
+
+    created = 0
+    event_stamp = session.updated_at.isoformat(timespec="microseconds") if session.updated_at else datetime.now(timezone.utc).isoformat(timespec="microseconds")
+    session_start = f"{session.session_date:%d %b %Y} at {session.start_time:%I:%M %p}"
+    for recipient in recipients.values():
+        created += int(notification_service.create_notification(
+            db,
+            recipient_user_id=recipient.id,
+            title="Training session schedule updated",
+            message=(
+                f"Session '{session.session_title}' was {change_label}. "
+                f"Scheduled for {session_start}."
+            ),
+            category="TRAINING_SCHEDULE_CHANGED",
+            related_entity_type="TRAINING_SESSION",
+            related_entity_id=session.id,
+            dedupe_key=(
+                f"training-session:{session.id}:schedule-change:"
+                f"{event_stamp}:user:{recipient.id}"
+            ),
+        ))
+    return created
 
 
 def create_session(db: Session, data):
@@ -710,6 +943,12 @@ def update_session(db: Session, session_id: int, data):
     for key, value in updates.items():
         setattr(session, key, value)
 
+    db.flush()
+    _notify_assigned_trainers_of_session_change(
+        db,
+        session,
+        change_label="updated",
+    )
     return save_record(db, session)
 
 
@@ -720,15 +959,109 @@ def update_session_status(
 ):
     session = get_session(db, session_id)
 
-    if session.session_status in {"COMPLETED", "CANCELLED"}:
-        if new_status != session.session_status:
-            raise HTTPException(
-                400,
-                "A completed or cancelled session cannot be reopened.",
-            )
+    if new_status != session.session_status and new_status not in SESSION_STATUSES.get(session.session_status, set()):
+        raise HTTPException(
+            400,
+            f"Cannot change session status from {session.session_status} to {new_status}.",
+        )
 
     session.session_status = new_status
+    db.flush()
+    _notify_assigned_trainers_of_session_change(
+        db,
+        session,
+        change_label=f"marked {new_status.lower()}",
+    )
     return save_record(db, session)
+
+
+# ============================================================
+# SESSION ATTENDANCE SERVICES
+# ============================================================
+
+def _can_manage_session_attendance(db: Session, session: TrainingSession, current_user: User) -> bool:
+    role_name = str(getattr(getattr(current_user, "role", None), "name", "") or "").upper()
+    if role_name in {"ADMIN", "TRAINER_COORDINATOR"}:
+        return True
+    if role_name != "TRAINER":
+        return False
+    trainer_id = _trainer_profile_id(db, current_user)
+    if trainer_id is None:
+        return False
+    return db.query(TrainerAssignment.id).filter(
+        TrainerAssignment.trainer_id == trainer_id,
+        TrainerAssignment.assignment_status.in_(("ASSIGNED", "IN_PROGRESS")),
+        or_(
+            TrainerAssignment.training_session_id == session.id,
+            TrainerAssignment.batch_id == session.batch_id,
+            and_(
+                TrainerAssignment.batch_id.is_(None),
+                TrainerAssignment.training_session_id.is_(None),
+                TrainerAssignment.training_program_id == session.batch.training_program_id,
+            ),
+        ),
+    ).first() is not None
+
+
+def get_session_attendance(db: Session, session_id: int, current_user: User):
+    session = get_session(db, session_id, current_user)
+    attendance = db.query(TrainingAttendance).filter(
+        TrainingAttendance.training_session_id == session.id
+    ).first()
+    return attendance
+
+
+def upsert_session_attendance(db: Session, session_id: int, data, current_user: User):
+    session = get_session(db, session_id, current_user)
+    if not _can_manage_session_attendance(db, session, current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not assigned or authorized to record attendance for this session.",
+        )
+    if session.session_status == "CANCELLED":
+        raise HTTPException(status_code=409, detail="Attendance cannot be recorded for a cancelled session.")
+
+    attendance = db.query(TrainingAttendance).filter(
+        TrainingAttendance.training_session_id == session.id
+    ).first()
+    values = data.model_dump()
+    if attendance is None:
+        attendance = TrainingAttendance(
+            training_session_id=session.id,
+            recorded_by_id=current_user.id,
+            **values,
+        )
+        db.add(attendance)
+    else:
+        for key, value in values.items():
+            setattr(attendance, key, value)
+        attendance.recorded_by_id = current_user.id
+        attendance.recorded_at = datetime.now(timezone.utc)
+
+    return save_record(db, attendance)
+
+
+def get_batch_attendance_summary(db: Session, batch_id: int, current_user: User):
+    batch = get_batch(db, batch_id, current_user)
+    scoped_sessions = _scope_session_query(db, db.query(TrainingSession), current_user).subquery()
+    rows = (
+        db.query(TrainingAttendance)
+        .join(scoped_sessions, scoped_sessions.c.id == TrainingAttendance.training_session_id)
+        .filter(scoped_sessions.c.batch_id == batch.id)
+        .all()
+    )
+    enrolled = sum(row.enrolled_count for row in rows)
+    present = sum(row.present_count for row in rows)
+    absent = sum(row.absent_count for row in rows)
+    percentage = round((present / enrolled) * 100, 2) if enrolled else 0.0
+    return {
+        "batch_id": batch.id,
+        "sessions_recorded": len(rows),
+        "enrolled_count": enrolled,
+        "present_count": present,
+        "absent_count": absent,
+        "attendance_percentage": percentage,
+    }
 
 
 # ============================================================
@@ -1003,7 +1336,12 @@ def create_assignment(db: Session, data, current_user: User):
         **data.model_dump(),
         created_by_id=current_user.id,
     )
-
+    db.add(assignment)
+    db.flush()
+    _notify_assignment_user(
+        db, assignment, assignment.trainer_id,
+        "New training assignment", "ASSIGNMENT_CREATED", "created",
+    )
     return save_record(db, assignment)
 
 
@@ -1012,8 +1350,13 @@ def get_trainer_assignment_scope(db: Session, query, current_user: User | None):
     if current_user is None:
         return query
 
-    role_name = getattr(getattr(current_user, "role", None), "name", "")
-    if str(role_name).upper() != "TRAINER":
+    role = role_name(current_user)
+    if role in {"REGIONAL_MANAGER", "EMPLOYEE", "INSTITUTIONAL_COORDINATOR"}:
+        scoped_programs = _scope_program_query(
+            db, db.query(TrainingProgram), current_user
+        ).with_entities(TrainingProgram.id)
+        return query.filter(TrainerAssignment.training_program_id.in_(scoped_programs))
+    if role != "TRAINER":
         return query
 
     trainer = db.query(Trainer.id).filter(
@@ -1105,6 +1448,7 @@ def update_assignment(db: Session, assignment_id: int, data):
         )
 
     updates = data.model_dump(exclude_unset=True)
+    previous_trainer_id = assignment.trainer_id
 
     trainer_id = updates.get("trainer_id", assignment.trainer_id)
     program_id = updates.get(
@@ -1139,6 +1483,33 @@ def update_assignment(db: Session, assignment_id: int, data):
     for key, value in updates.items():
         setattr(assignment, key, value)
 
+    if trainer_id != previous_trainer_id:
+        assignment.confirmation_status = "PENDING"
+        assignment.confirmation_responded_at = None
+        assignment.confirmation_remarks = None
+
+    db.flush()
+    _notify_assignment_user(
+        db, assignment, trainer_id,
+        "Training assignment updated" if trainer_id == previous_trainer_id else "Training assignment assigned to you",
+        "ASSIGNMENT_UPDATED", "updated",
+    )
+    if trainer_id != previous_trainer_id:
+        old_trainer = db.query(Trainer).filter(Trainer.id == previous_trainer_id).first()
+        old_user = None
+        if old_trainer is not None and old_trainer.user_id is not None:
+            old_user = db.query(User).filter(User.id == old_trainer.user_id, User.is_active.is_(True)).first()
+        if old_user is not None:
+            notification_service.create_notification(
+                db,
+                recipient_user_id=old_user.id,
+                title="Training assignment reassigned",
+                message=f"Assignment {assignment.assignment_title} has been reassigned to another trainer.",
+                category="ASSIGNMENT_REASSIGNED",
+                related_entity_type="TRAINER_ASSIGNMENT",
+                related_entity_id=assignment.id,
+                dedupe_key=f"trainer-assignment:{assignment.id}:reassigned:{old_user.id}:{datetime.now(timezone.utc).isoformat(timespec='microseconds')}",
+            )
     return save_record(db, assignment)
 
 
@@ -1148,6 +1519,18 @@ def update_assignment_status(
     new_status: str,
 ):
     assignment = get_assignment(db, assignment_id)
+
+    if new_status in {"IN_PROGRESS", "COMPLETED"} and assignment.confirmation_status != "ACCEPTED":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="The trainer must accept the assignment before it can move into progress or completion.",
+        )
+
+    if assignment.confirmation_status == "REJECTED" and new_status != "CANCELLED":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A rejected assignment must be cancelled or reassigned before further progress.",
+        )
 
     if new_status != assignment.assignment_status:
         allowed = ASSIGNMENT_STATUSES.get(
@@ -1162,4 +1545,63 @@ def update_assignment_status(
             )
 
     assignment.assignment_status = new_status
+    db.flush()
+    _notify_assignment_user(
+        db, assignment, assignment.trainer_id,
+        "Training assignment status updated", "ASSIGNMENT_UPDATED",
+        f"status-{new_status.lower()}",
+    )
+    return save_record(db, assignment)
+
+
+def respond_to_assignment(db: Session, assignment_id: int, data, current_user: User):
+    """Allow only the trainer linked to the assignment to accept or reject it."""
+    assignment = get_assignment(db, assignment_id, current_user=current_user)
+    trainer_id = _trainer_profile_id(db, current_user)
+
+    if trainer_id is None or assignment.trainer_id != trainer_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You can respond only to your own trainer assignments.",
+        )
+
+    if assignment.assignment_status != "ASSIGNED":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only an assignment that is still in Assigned status can be accepted or rejected.",
+        )
+
+    if assignment.confirmation_status != "PENDING":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="You have already responded to this assignment.",
+        )
+
+    assignment.confirmation_status = data.confirmation_status
+    assignment.confirmation_responded_at = datetime.now(timezone.utc)
+    assignment.confirmation_remarks = data.confirmation_remarks
+
+    if assignment.created_by_id is not None:
+        notification_service.create_notification(
+            db,
+            recipient_user_id=assignment.created_by_id,
+            title=(
+                "Trainer accepted assignment"
+                if data.confirmation_status == "ACCEPTED"
+                else "Trainer rejected assignment"
+            ),
+            message=(
+                f"{assignment.trainer.full_name} has "
+                f"{data.confirmation_status.lower()} the assignment "
+                f"'{assignment.assignment_title}'."
+            ),
+            category="ASSIGNMENT_CONFIRMATION",
+            related_entity_type="TRAINER_ASSIGNMENT",
+            related_entity_id=assignment.id,
+            dedupe_key=(
+                f"trainer-assignment:{assignment.id}:confirmation:"
+                f"{data.confirmation_status.lower()}"
+            ),
+        )
+
     return save_record(db, assignment)

@@ -53,9 +53,19 @@ class TrainingProgram(Base):
     )
 
     institution_id: Mapped[int | None] = mapped_column(
-        ForeignKey("institutions.id"),
-        nullable=True,
-        index=True,
+        ForeignKey("institutions.id"), nullable=True, index=True,
+    )
+
+    # Exactly one collaboration reference may be supplied for new programs.
+    # Nullable during rollout to preserve existing legacy program records.
+    school_partnership_academic_year_id: Mapped[int | None] = mapped_column(
+        ForeignKey("school_partnership_academic_years.id", ondelete="RESTRICT"),
+        nullable=True, index=True,
+    )
+
+    college_engagement_id: Mapped[int | None] = mapped_column(
+        ForeignKey("college_engagements.id", ondelete="RESTRICT"),
+        nullable=True, index=True,
     )
 
     start_date: Mapped[date | None] = mapped_column(
@@ -99,6 +109,10 @@ class TrainingProgram(Base):
     )
 
     institution = relationship("Institution")
+    school_partnership_academic_year = relationship(
+        "SchoolPartnershipAcademicYear", back_populates="training_programs"
+    )
+    college_engagement = relationship("CollegeEngagement")
     created_by = relationship("User")
 
     batches = relationship(

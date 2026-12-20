@@ -15,7 +15,7 @@ Endpoints:
 
 Security:
     All dashboard summary requests require authentication
-    and one of the five configured MVP roles.
+    and one of the configured CRM roles.
 
 =============================================================
 """
@@ -54,6 +54,7 @@ router = APIRouter(
 DASHBOARD_ROLES = (
     "ADMIN",
     "MANAGEMENT",
+    "REGIONAL_MANAGER",
     "EMPLOYEE",
     "TRAINER_COORDINATOR",
     "TRAINER",

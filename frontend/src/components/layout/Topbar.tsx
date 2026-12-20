@@ -4,7 +4,6 @@ import {
   Menu,
   ChevronDown,
   UserCircle,
-  Settings,
   LogOut,
   Check,
   Circle,
@@ -16,6 +15,7 @@ import { useAuth } from "../../context/AuthContext";
 import GlobalSearch from "../search/GlobalSearch";
 import api from "../../services/api";
 import { getApiErrorMessage } from "../../services/apiError";
+import ProfileAvatar from "../common/ProfileAvatar";
 
 interface TopbarProps {
   onMenuClick: () => void;
@@ -200,8 +200,13 @@ export default function Topbar({ onMenuClick }: TopbarProps) {
       LEAD: `/leads?leadId=${id}`,
       FOLLOW_UP: `/leads?followUpId=${id}`,
       INSTITUTION: `/institutions?institutionId=${id}`,
-      TRAINER: `/trainers?trainerId=${id}`,
+      TRAINER: "/profile",
       TRAINING_PROGRAM: `/training-programs?programId=${id}`,
+      TRAINER_ASSIGNMENT: `/assignments?assignmentId=${id}`,
+      ASSIGNMENT: `/assignments?assignmentId=${id}`,
+      SCHOOL_PARTNERSHIP: `/collaborations?kind=school&recordId=${id}`,
+      COLLEGE_ENGAGEMENT: `/collaborations?kind=college&recordId=${id}`,
+      BATCH: `/training-programs?batchId=${id}`,
     };
     return deepLinks[entityType] ?? null;
   };
@@ -233,18 +238,6 @@ export default function Topbar({ onMenuClick }: TopbarProps) {
       navigate("/login", { replace: true });
       setIsLoggingOut(false);
     }
-  };
-
-  const getInitials = () => {
-    const name = user?.full_name?.trim();
-
-    if (!name) return "U";
-
-    return name
-      .split(/\s+/)
-      .slice(0, 2)
-      .map((part) => part.charAt(0).toUpperCase())
-      .join("");
   };
 
   return (
@@ -517,9 +510,11 @@ export default function Topbar({ onMenuClick }: TopbarProps) {
             aria-expanded={isProfileOpen}
             className="flex items-center gap-2 rounded-lg p-1.5 transition hover:bg-slate-50"
           >
-            <div className="flex h-9 w-9 items-center justify-center rounded-full bg-blue-100 text-sm font-semibold text-blue-700">
-              {getInitials()}
-            </div>
+            <ProfileAvatar
+              fullName={user?.full_name ?? "User"}
+              photoUrl={user?.photo_url}
+              size="sm"
+            />
 
             <div className="hidden text-left sm:block">
               <p className="max-w-32 truncate text-sm font-semibold text-slate-800">
@@ -559,18 +554,6 @@ export default function Topbar({ onMenuClick }: TopbarProps) {
               >
                 <UserCircle size={17} />
                 My Profile
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setIsProfileOpen(false);
-                  navigate("/settings");
-                }}
-                className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-slate-600 transition hover:bg-slate-50"
-              >
-                <Settings size={17} />
-                Settings
               </button>
 
               <div className="my-1 border-t border-slate-100" />

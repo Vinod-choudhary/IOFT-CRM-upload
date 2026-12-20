@@ -1,3 +1,4 @@
+import RecordDocumentsPanel from "../components/documents/RecordDocumentsPanel";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { useRef } from "react";
@@ -25,6 +26,8 @@ interface Program {
   description: string | null;
   program_category: string | null;
   institution_id: number | null;
+  school_partnership_academic_year_id: number | null;
+  college_engagement_id: number | null;
   start_date: string | null;
   end_date: string | null;
   program_status: ProgramStatus;
@@ -41,6 +44,8 @@ interface Batch {
   start_date: string;
   end_date: string | null;
   capacity: number;
+  expected_student_count: number;
+  actual_student_count: number;
   batch_status: BatchStatus;
   location: string | null;
   remarks: string | null;
@@ -58,6 +63,10 @@ interface TrainingSession {
   description: string | null;
   location: string | null;
 }
+interface SchoolPartnership { id: number; institution_id: number; partnership_name: string; academic_year: string; is_active: boolean; partnership_status: string; }
+interface SchoolAcademicYear { id: number; school_partnership_id: number; academic_year: string; is_active: boolean; }
+interface CollegeEngagement { id: number; institution_id: number; engagement_name: string; academic_year: string | null; is_active: boolean; engagement_status: string; }
+interface ProgramProgress { total_batches: number; active_batches: number; completed_batches: number; expected_student_count: number; actual_student_count: number; total_sessions: number; completed_sessions: number; cancelled_sessions: number; progress_percentage: number; }
 interface ListResponse<T> {
   total: number;
   batches?: T[];
@@ -69,13 +78,16 @@ interface FormState {
   description: string;
   program_category: string;
   institution_id: string;
+  school_partnership_id: string;
+  school_partnership_academic_year_id: string;
+  college_engagement_id: string;
   start_date: string;
   end_date: string;
   program_status: ProgramStatus;
 }
 const emptyForm: FormState = {
   program_name: "", program_code: "", description: "", program_category: "",
-  institution_id: "", start_date: "", end_date: "", program_status: "DRAFT",
+  institution_id: "", school_partnership_id: "", school_partnership_academic_year_id: "", college_engagement_id: "", start_date: "", end_date: "", program_status: "DRAFT",
 };
 const statuses: ProgramStatus[] = ["DRAFT", "ACTIVE", "COMPLETED", "CANCELLED"];
 const batchStatuses: BatchStatus[] = ["PLANNED", "ACTIVE", "COMPLETED", "CANCELLED"];
@@ -138,12 +150,18 @@ export default function TrainingPrograms() {
   const role = user?.role?.toUpperCase() || "";
   const canWrite = ["ADMIN", "MANAGEMENT", "TRAINER_COORDINATOR"].includes(role);
   const canManageActive = ["ADMIN", "MANAGEMENT", "TRAINER_COORDINATOR"].includes(role);
+  const canRecordAttendance = ["ADMIN", "TRAINER_COORDINATOR", "TRAINER"].includes(role);
 
   const [programs, setPrograms] = useState<Program[]>([]);
   const [programOptions, setProgramOptions] = useState<Program[]>([]);
   const [batches, setBatches] = useState<Batch[]>([]);
   const [sessions, setSessions] = useState<TrainingSession[]>([]);
   const [institutions, setInstitutions] = useState<Institution[]>([]);
+  const [schoolPartnerships, setSchoolPartnerships] = useState<SchoolPartnership[]>([]);
+  const [collegeEngagements, setCollegeEngagements] = useState<CollegeEngagement[]>([]);
+  const [schoolAcademicYears, setSchoolAcademicYears] = useState<SchoolAcademicYear[]>([]);
+  const [progress, setProgress] = useState<ProgramProgress | null>(null);
+  const [progressLoading, setProgressLoading] = useState(false);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -164,11 +182,14 @@ export default function TrainingPrograms() {
   const [batchSaving, setBatchSaving] = useState(false);
   const [batchForm, setBatchForm] = useState({
     training_program_id: "", batch_name: "", batch_code: "",
-    start_date: "", end_date: "", capacity: "30", location: "", remarks: "",
+    start_date: "", end_date: "", capacity: "30", expected_student_count: "0", actual_student_count: "0", location: "", remarks: "",
   });
   const [showSessionForm, setShowSessionForm] = useState(false);
   const [editingSession, setEditingSession] = useState<TrainingSession | null>(null);
   const [sessionSaving, setSessionSaving] = useState(false);
+  const [attendanceSession, setAttendanceSession] = useState<TrainingSession | null>(null);
+  const [attendanceSaving, setAttendanceSaving] = useState(false);
+  const [attendanceForm, setAttendanceForm] = useState({ enrolled_count: "", present_count: "", absent_count: "", remarks: "" });
   const [sessionForm, setSessionForm] = useState({
     batch_id: "", session_title: "", session_date: "",
     start_time: "", end_time: "", topic: "", description: "", location: "",
@@ -197,6 +218,24 @@ export default function TrainingPrograms() {
       setLoading(false);
     }
   }, [statusFilter, institutionFilter, activeFilter]);
+
+  const fetchCollaborations = useCallback(async () => {
+    try {
+      const [schoolResponse, collegeResponse] = await Promise.all([
+        api.get("/collaborations/school-partnerships", { params: { skip: 0, limit: 500 } }),
+        api.get("/collaborations/college-engagements", { params: { skip: 0, limit: 500 } }),
+      ]);
+      const activePartnerships = (schoolResponse.data.partnerships ?? []).filter((item: SchoolPartnership) => item.is_active && item.partnership_status === "ACTIVE");
+      setSchoolPartnerships(activePartnerships);
+      setCollegeEngagements((collegeResponse.data.engagements ?? []).filter((item: CollegeEngagement) => item.is_active && !["COMPLETED", "CANCELLED"].includes(item.engagement_status)));
+      const yearResponses = await Promise.all(activePartnerships.map((item: SchoolPartnership) =>
+        api.get<SchoolAcademicYear[]>(`/collaborations/school-partnerships/${item.id}/academic-years`).then(response => response.data ?? []).catch(() => [])
+      ));
+      setSchoolAcademicYears(yearResponses.flat().filter(year => year.is_active));
+    } catch (e) {
+      setError(errorText(e));
+    }
+  }, []);
 
   const fetchInstitutions = useCallback(async () => {
     try {
@@ -236,8 +275,30 @@ export default function TrainingPrograms() {
 
   useEffect(() => { void Promise.resolve().then(fetchPrograms); }, [fetchPrograms]);
   useEffect(() => { void Promise.resolve().then(fetchInstitutions); }, [fetchInstitutions]);
+  useEffect(() => { void Promise.resolve().then(fetchCollaborations); }, [fetchCollaborations]);
   useEffect(() => { void Promise.resolve().then(fetchProgramOptions); }, [fetchProgramOptions]);
   useEffect(() => { void Promise.resolve().then(fetchSchedule); }, [fetchSchedule, scheduleRefreshKey]);
+
+  useEffect(() => {
+    const partnershipId = form.school_partnership_id;
+    if (!partnershipId) { setSchoolAcademicYears([]); return; }
+    let active = true;
+    api.get<SchoolAcademicYear[]>(`/collaborations/school-partnerships/${partnershipId}/academic-years`)
+      .then(response => { if (active) setSchoolAcademicYears((response.data ?? []).filter(year => year.is_active)); })
+      .catch(error => { if (active) setError(errorText(error)); });
+    return () => { active = false; };
+  }, [form.school_partnership_id]);
+
+  useEffect(() => {
+    if (!programDetails) { setProgress(null); return; }
+    let active = true;
+    setProgressLoading(true);
+    api.get<ProgramProgress>(`/training/programs/${programDetails.id}/progress`)
+      .then(response => { if (active) setProgress(response.data); })
+      .catch(error => { if (active) setScheduleError(errorText(error)); })
+      .finally(() => { if (active) setProgressLoading(false); });
+    return () => { active = false; };
+  }, [programDetails]);
 
   useEffect(() => {
     const programId = searchParams.get("programId");
@@ -336,6 +397,10 @@ export default function TrainingPrograms() {
       description: program.description || "",
       program_category: program.program_category || "",
       institution_id: program.institution_id ? String(program.institution_id) : "",
+      school_partnership_id: program.school_partnership_academic_year_id
+        ? String(schoolAcademicYears.find(year => year.id === program.school_partnership_academic_year_id)?.school_partnership_id ?? "") : "",
+      school_partnership_academic_year_id: program.school_partnership_academic_year_id ? String(program.school_partnership_academic_year_id) : "",
+      college_engagement_id: program.college_engagement_id ? String(program.college_engagement_id) : "",
       start_date: program.start_date?.slice(0, 10) || "",
       end_date: program.end_date?.slice(0, 10) || "",
       program_status: program.program_status,
@@ -354,6 +419,8 @@ export default function TrainingPrograms() {
       description: form.description.trim() || null,
       program_category: form.program_category.trim() || null,
       institution_id: form.institution_id ? Number(form.institution_id) : null,
+      school_partnership_academic_year_id: form.school_partnership_academic_year_id ? Number(form.school_partnership_academic_year_id) : null,
+      college_engagement_id: form.college_engagement_id ? Number(form.college_engagement_id) : null,
       start_date: form.start_date || null,
       end_date: form.end_date || null,
       program_status: form.program_status,
@@ -418,7 +485,7 @@ export default function TrainingPrograms() {
     setBatchForm({
       training_program_id: availablePrograms[0] ? String(availablePrograms[0].id) : "",
       batch_name: "", batch_code: "", start_date: "", end_date: "",
-      capacity: "30", location: "", remarks: "",
+      capacity: "30", expected_student_count: "0", actual_student_count: "0", location: "", remarks: "",
     });
     setError("");
     setShowBatchForm(true);
@@ -430,7 +497,7 @@ export default function TrainingPrograms() {
       training_program_id: String(batch.training_program_id),
       batch_name: batch.batch_name, batch_code: batch.batch_code,
       start_date: batch.start_date.slice(0, 10), end_date: batch.end_date?.slice(0, 10) || "",
-      capacity: String(batch.capacity), location: batch.location || "", remarks: batch.remarks || "",
+      capacity: String(batch.capacity), expected_student_count: String(batch.expected_student_count ?? 0), actual_student_count: String(batch.actual_student_count ?? 0), location: batch.location || "", remarks: batch.remarks || "",
     });
     setError("");
     setShowBatchForm(true);
@@ -447,6 +514,8 @@ export default function TrainingPrograms() {
       start_date: batchForm.start_date,
       end_date: batchForm.end_date || null,
       capacity: Number(batchForm.capacity),
+      expected_student_count: Number(batchForm.expected_student_count),
+      actual_student_count: Number(batchForm.actual_student_count),
       location: batchForm.location.trim() || null,
       remarks: batchForm.remarks.trim() || null,
     };
@@ -529,6 +598,56 @@ export default function TrainingPrograms() {
       setError(errorText(e));
     } finally {
       setSessionSaving(false);
+    }
+  }
+
+  async function openAttendance(session: TrainingSession) {
+    setScheduleError("");
+    setAttendanceSession(session);
+    setAttendanceForm({ enrolled_count: "", present_count: "", absent_count: "", remarks: "" });
+    try {
+      const response = await api.get(`/training/sessions/${session.id}/attendance`);
+      const record = response.data;
+      if (record) {
+        setAttendanceForm({
+          enrolled_count: String(record.enrolled_count),
+          present_count: String(record.present_count),
+          absent_count: String(record.absent_count),
+          remarks: record.remarks || "",
+        });
+      }
+    } catch (requestError) {
+      setScheduleError(errorText(requestError));
+      setAttendanceSession(null);
+    }
+  }
+
+  async function submitAttendance(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!attendanceSession) return;
+    const enrolled = Number(attendanceForm.enrolled_count);
+    const present = Number(attendanceForm.present_count);
+    const absent = Number(attendanceForm.absent_count);
+    if (![enrolled, present, absent].every(Number.isInteger) || enrolled < 0 || present < 0 || absent < 0 || present + absent !== enrolled) {
+      setScheduleError("Present count plus absent count must equal enrolled count.");
+      return;
+    }
+    setAttendanceSaving(true);
+    setScheduleError("");
+    try {
+      await api.put(`/training/sessions/${attendanceSession.id}/attendance`, {
+        enrolled_count: enrolled,
+        present_count: present,
+        absent_count: absent,
+        remarks: attendanceForm.remarks.trim() || null,
+      });
+      setNotice("Session attendance saved successfully.");
+      setAttendanceSession(null);
+      setScheduleRefreshKey(value => value + 1);
+    } catch (requestError) {
+      setScheduleError(errorText(requestError));
+    } finally {
+      setAttendanceSaving(false);
     }
   }
 
@@ -664,7 +783,7 @@ export default function TrainingPrograms() {
           : activeView === "BATCHES" ? filteredBatches.length === 0
             ? <div className="p-10 text-center text-sm text-slate-500">No batches found. Create a batch under an active program.</div>
             : <div className="overflow-x-auto"><table className="w-full min-w-[950px] text-left text-sm">
-              <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-5 py-3">Batch</th><th className="px-5 py-3">Program</th><th className="px-5 py-3">Dates</th><th className="px-5 py-3">Capacity</th><th className="px-5 py-3">Location</th><th className="px-5 py-3">Status</th><th className="px-5 py-3 text-right">Actions</th></tr></thead>
+              <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-5 py-3">Batch</th><th className="px-5 py-3">Program</th><th className="px-5 py-3">Dates</th><th className="px-5 py-3">Capacity</th><th className="px-5 py-3">Students (Expected / Actual)</th><th className="px-5 py-3">Location</th><th className="px-5 py-3">Status</th><th className="px-5 py-3 text-right">Actions</th></tr></thead>
               <tbody className="divide-y divide-slate-100">{filteredBatches.map(batch => {
                 const program = programMap.get(batch.training_program_id);
                 const nextStatuses: BatchStatus[] = batch.batch_status === "PLANNED" ? ["ACTIVE", "CANCELLED"] : batch.batch_status === "ACTIVE" ? ["COMPLETED", "CANCELLED"] : [];
@@ -673,6 +792,7 @@ export default function TrainingPrograms() {
                   <td className="px-5 py-4 text-slate-700">{program?.program_name ?? `Program #${batch.training_program_id}`}</td>
                   <td className="px-5 py-4 text-slate-600">{dateText(batch.start_date)}<p className="text-xs text-slate-500">to {dateText(batch.end_date)}</p></td>
                   <td className="px-5 py-4 text-slate-600">{batch.capacity}</td>
+                  <td className="px-5 py-4 text-slate-600">{batch.expected_student_count ?? 0} / {batch.actual_student_count ?? 0}</td>
                   <td className="px-5 py-4 text-slate-600">{batch.location || "—"}</td>
                   <td className="px-5 py-4"><StatusBadge status={batch.batch_status}/></td>
                   <td className="px-5 py-4"><div className="flex justify-end gap-3">
@@ -697,6 +817,7 @@ export default function TrainingPrograms() {
                   <td className="px-5 py-4 text-slate-600">{session.location || "—"}</td>
                   <td className="px-5 py-4"><StatusBadge status={session.session_status}/></td>
                   <td className="px-5 py-4"><div className="flex justify-end gap-3">
+                    {canRecordAttendance && <button type="button" onClick={() => void openAttendance(session)} className="font-medium text-emerald-700">Attendance</button>}
                     <button type="button" onClick={() => openSessionEdit(session)} disabled={!canWrite || !nextStatuses.length} className="font-medium text-blue-600 disabled:text-slate-300">Edit</button>
                     {canWrite && nextStatuses.map(next => <button key={next} type="button" disabled={actionId === session.id} onClick={() => void changeSessionStatus(session, next)} className="font-medium text-slate-600 hover:text-blue-700 disabled:opacity-40">{titleCase(next)}</button>)}
                   </div></td>
@@ -725,6 +846,13 @@ export default function TrainingPrograms() {
           </div>
         ))}
       </dl>
+      <section className="mt-5 rounded-xl border border-slate-200 bg-slate-50 p-4">
+        <h3 className="font-semibold text-slate-900">Program progress</h3>
+        {progressLoading ? <p className="mt-2 text-sm text-slate-500">Loading progress…</p> : progress ? <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {[["Progress", `${progress.progress_percentage}%`], ["Batches", String(progress.total_batches)], ["Expected students", String(progress.expected_student_count)], ["Actual students", String(progress.actual_student_count)], ["Sessions", String(progress.total_sessions)], ["Completed sessions", String(progress.completed_sessions)], ["Active batches", String(progress.active_batches)], ["Completed batches", String(progress.completed_batches)]].map(([caption, value]) => <div key={caption} className="rounded-lg bg-white p-3"><p className="text-xs text-slate-500">{caption}</p><p className="mt-1 text-lg font-bold text-slate-900">{value}</p></div>)}
+        </div> : <p className="mt-2 text-sm text-slate-500">Progress information is not available.</p>}
+      </section>
+      <RecordDocumentsPanel module="TRAINING_PROGRAM" recordId={programDetails.id} recordName={programDetails.program_name} />
     </Modal>}
 
     {batchDetails && <Modal title="Batch details" onClose={() => setBatchDetails(null)}>
@@ -737,6 +865,8 @@ export default function TrainingPrograms() {
           ["Start date", dateText(batchDetails.start_date)],
           ["End date", dateText(batchDetails.end_date)],
           ["Capacity", String(batchDetails.capacity)],
+          ["Expected students", String(batchDetails.expected_student_count ?? 0)],
+          ["Actual students", String(batchDetails.actual_student_count ?? 0)],
           ["Location", batchDetails.location],
           ["Remarks", batchDetails.remarks],
         ].map(([labelText, value]) => (
@@ -746,6 +876,7 @@ export default function TrainingPrograms() {
           </div>
         ))}
       </dl>
+      <RecordDocumentsPanel module="BATCH" recordId={batchDetails.id} recordName={batchDetails.batch_name} />
     </Modal>}
 
     {showForm && <Modal onClose={() => setShowForm(false)}>
@@ -754,7 +885,12 @@ export default function TrainingPrograms() {
           <label className={label}>Program name *<input required minLength={2} maxLength={200} className={input} value={form.program_name} onChange={e => setForm({...form,program_name:e.target.value})} placeholder="e.g. Applied AI and Machine Learning"/></label>
           <label className={label}>Program code *<input required minLength={2} maxLength={50} pattern="[A-Za-z0-9_-]+" title="Use letters, numbers, hyphens or underscores only." className={input} value={form.program_code} onChange={e => setForm({...form,program_code:e.target.value.toUpperCase()})} placeholder="e.g. AI-2026-01"/></label>
           <label className={label}>Program category<input minLength={2} maxLength={100} className={input} value={form.program_category} onChange={e => setForm({...form,program_category:e.target.value})} placeholder="e.g. Artificial Intelligence"/></label>
-          <label className={label}>Institution (optional)<select className={input} value={form.institution_id} onChange={e => setForm({...form,institution_id:e.target.value})}><option value="">No institution linked</option>{institutions.map(i => <option key={i.id} value={i.id}>{i.name} · {titleCase(i.institution_type)}</option>)}</select></label>
+          <label className={label}>Institution (optional)<select className={input} value={form.institution_id} onChange={e => setForm({...form,institution_id:e.target.value,school_partnership_id:"",school_partnership_academic_year_id:"",college_engagement_id:""})}><option value="">No institution linked</option>{institutions.map(i => <option key={i.id} value={i.id}>{i.name} · {titleCase(i.institution_type)}</option>)}</select></label>
+          {form.institution_id && institutionMap.get(Number(form.institution_id))?.institution_type === "SCHOOL" && <>
+            <label className={label}>School partnership<select className={input} value={form.school_partnership_id} onChange={e => setForm({...form,school_partnership_id:e.target.value,school_partnership_academic_year_id:"",college_engagement_id:""})}><option value="">Select partnership</option>{schoolPartnerships.filter(item => item.institution_id === Number(form.institution_id)).map(item => <option key={item.id} value={item.id}>{item.partnership_name}</option>)}</select></label>
+            <label className={label}>Partnership academic year<select className={input} value={form.school_partnership_academic_year_id} onChange={e => setForm({...form,school_partnership_academic_year_id:e.target.value,college_engagement_id:""})}><option value="">No academic year linked</option>{schoolAcademicYears.filter(year => year.school_partnership_id === Number(form.school_partnership_id)).map(year => <option key={year.id} value={year.id}>{year.academic_year}</option>)}</select></label>
+          </>}
+          {form.institution_id && institutionMap.get(Number(form.institution_id))?.institution_type === "COLLEGE" && <label className={label}>College engagement<select className={input} value={form.college_engagement_id} onChange={e => setForm({...form,college_engagement_id:e.target.value,school_partnership_id:"",school_partnership_academic_year_id:""})}><option value="">No engagement linked</option>{collegeEngagements.filter(item => item.institution_id === Number(form.institution_id)).map(item => <option key={item.id} value={item.id}>{item.engagement_name}{item.academic_year ? ` · ${item.academic_year}` : ""}</option>)}</select></label>}
           <label className={label}>Start date<input type="date" className={input} value={form.start_date} onChange={e => setForm({...form,start_date:e.target.value})}/></label>
           <label className={label}>End date<input type="date" min={form.start_date || undefined} className={input} value={form.end_date} onChange={e => setForm({...form,end_date:e.target.value})}/></label>
           {!editing && <label className={label}>Initial status<select className={input} value={form.program_status} onChange={e => setForm({...form,program_status:e.target.value as ProgramStatus})}><option value="DRAFT">Draft</option><option value="ACTIVE">Active</option></select></label>}
@@ -770,12 +906,14 @@ export default function TrainingPrograms() {
           <label className={label}>Batch name *<input required minLength={2} maxLength={150} className={input} value={batchForm.batch_name} onChange={event => setBatchForm({...batchForm,batch_name:event.target.value})}/></label>
           <label className={label}>Batch code *<input required minLength={2} maxLength={50} pattern="[A-Za-z0-9_-]+" title="Use letters, numbers, hyphens or underscores only." className={input} value={batchForm.batch_code} onChange={event => setBatchForm({...batchForm,batch_code:event.target.value.toUpperCase()})}/></label>
           <label className={label}>Capacity *<input required type="number" min="1" className={input} value={batchForm.capacity} onChange={event => setBatchForm({...batchForm,capacity:event.target.value})}/></label>
+          <label className={label}>Expected students<input required type="number" min="0" className={input} value={batchForm.expected_student_count} onChange={event => setBatchForm({...batchForm,expected_student_count:event.target.value})}/></label>
+          <label className={label}>Actual students<input required type="number" min="0" max={batchForm.capacity || undefined} className={input} value={batchForm.actual_student_count} onChange={event => setBatchForm({...batchForm,actual_student_count:event.target.value})}/></label>
           <label className={label}>Start date *<input required type="date" className={input} value={batchForm.start_date} onChange={event => setBatchForm({...batchForm,start_date:event.target.value})}/></label>
           <label className={label}>End date<input type="date" min={batchForm.start_date || undefined} className={input} value={batchForm.end_date} onChange={event => setBatchForm({...batchForm,end_date:event.target.value})}/></label>
           <label className={label}>Location<input maxLength={200} minLength={2} className={input} value={batchForm.location} onChange={event => setBatchForm({...batchForm,location:event.target.value})}/></label>
         </div>
         <label className={label}>Remarks<textarea maxLength={10000} rows={3} className={input} value={batchForm.remarks} onChange={event => setBatchForm({...batchForm,remarks:event.target.value})}/></label>
-        <div className="flex justify-end gap-2 border-t border-slate-100 pt-4"><button type="button" onClick={() => setShowBatchForm(false)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-slate-700">Cancel</button><button disabled={batchSaving || !batchForm.training_program_id || (!!batchForm.end_date && batchForm.end_date < batchForm.start_date)} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{batchSaving ? "Saving…" : editingBatch ? "Save batch" : "Create batch"}</button></div>
+        <div className="flex justify-end gap-2 border-t border-slate-100 pt-4"><button type="button" onClick={() => setShowBatchForm(false)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-slate-700">Cancel</button><button disabled={batchSaving || !batchForm.training_program_id || (!!batchForm.end_date && batchForm.end_date < batchForm.start_date) || Number(batchForm.actual_student_count) > Number(batchForm.capacity) || Number(batchForm.expected_student_count) < 0 || Number(batchForm.actual_student_count) < 0} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{batchSaving ? "Saving…" : editingBatch ? "Save batch" : "Create batch"}</button></div>
       </form>
     </Modal>}
     {showSessionForm && <Modal onClose={() => setShowSessionForm(false)}>
@@ -792,6 +930,19 @@ export default function TrainingPrograms() {
         <p className="text-xs text-slate-500">Duration: {minutesBetween(sessionForm.start_time, sessionForm.end_time) > 0 ? `${minutesBetween(sessionForm.start_time, sessionForm.end_time)} minutes` : "Enter a valid start and end time."}</p>
         <label className={label}>Description<textarea maxLength={10000} rows={3} className={input} value={sessionForm.description} onChange={event => setSessionForm({...sessionForm,description:event.target.value})}/></label>
         <div className="flex justify-end gap-2 border-t border-slate-100 pt-4"><button type="button" onClick={() => setShowSessionForm(false)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-slate-700">Cancel</button><button disabled={sessionSaving || !sessionForm.batch_id || minutesBetween(sessionForm.start_time, sessionForm.end_time) <= 0} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{sessionSaving ? "Saving…" : editingSession ? "Save session" : "Schedule session"}</button></div>
+      </form>
+    </Modal>}
+    {attendanceSession && <Modal title={`Attendance · ${attendanceSession.session_title}`} onClose={() => !attendanceSaving && setAttendanceSession(null)}>
+      <form onSubmit={submitAttendance} className="space-y-4">
+        <p className="text-sm text-slate-500">Record student participation for {dateText(attendanceSession.session_date)}.</p>
+        <div className="grid gap-4 sm:grid-cols-3">
+          <label className={label}>Enrolled students *<input required type="number" min="0" className={input} value={attendanceForm.enrolled_count} onChange={event => setAttendanceForm({...attendanceForm,enrolled_count:event.target.value})}/></label>
+          <label className={label}>Present *<input required type="number" min="0" className={input} value={attendanceForm.present_count} onChange={event => setAttendanceForm({...attendanceForm,present_count:event.target.value})}/></label>
+          <label className={label}>Absent *<input required type="number" min="0" className={input} value={attendanceForm.absent_count} onChange={event => setAttendanceForm({...attendanceForm,absent_count:event.target.value})}/></label>
+        </div>
+        <p className="text-xs text-slate-500">Present + absent must equal enrolled students.</p>
+        <label className={label}>Remarks<textarea rows={3} maxLength={5000} className={input} value={attendanceForm.remarks} onChange={event => setAttendanceForm({...attendanceForm,remarks:event.target.value})}/></label>
+        <div className="flex justify-end gap-2 border-t border-slate-100 pt-4"><button type="button" onClick={() => setAttendanceSession(null)} disabled={attendanceSaving} className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-slate-700">Cancel</button><button disabled={attendanceSaving || !attendanceForm.enrolled_count || Number(attendanceForm.present_count) + Number(attendanceForm.absent_count) !== Number(attendanceForm.enrolled_count)} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{attendanceSaving ? "Saving…" : "Save attendance"}</button></div>
       </form>
     </Modal>}
   </div>;
