@@ -63,6 +63,7 @@ from app.modules.notifications.preferences import NotificationPreference
 # AUTHENTICATION
 # ============================================================
 from app.modules.auth.token_revocation import RevokedToken
+from app.modules.auth.password_reset_request import PasswordResetRequest
 
 # ============================================================
 # EMAIL OUTBOX
@@ -124,6 +125,7 @@ __all__ = [
 
     # Authentication
     "RevokedToken",
+    "PasswordResetRequest",
 
     # Email Outbox
     "EmailOutbox",

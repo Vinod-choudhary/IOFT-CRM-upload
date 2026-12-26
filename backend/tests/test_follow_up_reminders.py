@@ -38,9 +38,18 @@ TEST_SCHEMA = (
         role_id INTEGER NOT NULL, is_active BOOLEAN NOT NULL,
         token_version INTEGER NOT NULL, created_at DATETIME NOT NULL,
         updated_at DATETIME NOT NULL,
+        phone VARCHAR(30),
+        alternate_phone VARCHAR(30),
+        city VARCHAR(100),
+        state VARCHAR(100),
+        country VARCHAR(100),
+        address VARCHAR(5000),
         photo_storage_key VARCHAR(255),
-        photo_mime_type VARCHAR(100),
-        photo_updated_at DATETIME
+        photo_mime_type VARCHAR(50),
+        photo_updated_at DATETIME,
+        whatsapp_phone VARCHAR(20),
+        whatsapp_opt_in BOOLEAN NOT NULL DEFAULT 0,
+        whatsapp_consent_at DATETIME
     )
     """,
     """
@@ -122,6 +131,21 @@ TEST_SCHEMA = (
         related_entity_id INTEGER, dedupe_key VARCHAR(200) UNIQUE,
         status VARCHAR(20) NOT NULL, is_read BOOLEAN NOT NULL,
         created_at DATETIME NOT NULL, read_at DATETIME
+    )
+    """,
+    """
+    CREATE TABLE email_outbox (
+        id INTEGER PRIMARY KEY,
+        recipient VARCHAR(255) NOT NULL,
+        subject VARCHAR(255) NOT NULL,
+        body TEXT NOT NULL,
+        status VARCHAR(20) NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        scheduled_at DATETIME NOT NULL,
+        sent_at DATETIME,
+        created_at DATETIME NOT NULL,
+        updated_at DATETIME NOT NULL
     )
     """,
     """

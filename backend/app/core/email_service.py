@@ -17,8 +17,15 @@ def send_email(
     Send an email using the configured SMTP provider.
     """
 
+    sender_email = settings.SMTP_FROM_EMAIL or settings.SMTP_USERNAME
+    if not settings.SMTP_HOST:
+        raise RuntimeError("SMTP host is not configured.")
+    if not settings.SMTP_USERNAME:
+        raise RuntimeError("SMTP username is not configured.")
     if not settings.SMTP_PASSWORD:
         raise RuntimeError("SMTP password is not configured.")
+    if not sender_email:
+        raise RuntimeError("SMTP sender email is not configured.")
 
     message = EmailMessage()
 
@@ -26,7 +33,7 @@ def send_email(
     message["From"] = formataddr(
         (
             settings.SMTP_FROM_NAME,
-            settings.SMTP_FROM_EMAIL,
+            sender_email,
         )
     )
     message["To"] = recipient

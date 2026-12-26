@@ -1,4 +1,4 @@
-﻿import os
+import os
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -76,6 +76,17 @@ class Settings:
     SMTP_FROM_NAME: str = os.getenv("SMTP_FROM_NAME", "IOFT CRM")
     SMTP_USE_TLS: bool = _env_bool("SMTP_USE_TLS", True)
     SMTP_TIMEOUT: int = int(os.getenv("SMTP_TIMEOUT", "20"))
+    FRONTEND_BASE_URL: str = os.getenv("FRONTEND_BASE_URL", "http://localhost:5173").strip().rstrip("/")
+
+    # WhatsApp Business Cloud API. Keep credentials in the backend .env only.
+    WHATSAPP_ENABLED: bool = _env_bool("WHATSAPP_ENABLED", False)
+    WHATSAPP_API_VERSION: str = os.getenv("WHATSAPP_API_VERSION", "v27.0").strip()
+    WHATSAPP_PHONE_NUMBER_ID: str = os.getenv("WHATSAPP_PHONE_NUMBER_ID", "").strip()
+    WHATSAPP_BUSINESS_ACCOUNT_ID: str = os.getenv("WHATSAPP_BUSINESS_ACCOUNT_ID", "").strip()
+    WHATSAPP_ACCESS_TOKEN: str = os.getenv("WHATSAPP_ACCESS_TOKEN", "").strip()
+    WHATSAPP_VERIFY_TOKEN: str = os.getenv("WHATSAPP_VERIFY_TOKEN", "").strip()
+    WHATSAPP_APP_SECRET: str = os.getenv("WHATSAPP_APP_SECRET", "").strip()
+    WHATSAPP_API_TIMEOUT: int = int(os.getenv("WHATSAPP_API_TIMEOUT", "20"))
 
 
 settings = Settings()
@@ -103,3 +114,6 @@ if not 1 <= settings.SMTP_PORT <= 65535:
 
 if settings.SMTP_TIMEOUT < 1:
     raise ValueError("SMTP_TIMEOUT must be at least 1.")
+
+if settings.WHATSAPP_API_TIMEOUT < 1:
+    raise ValueError("WHATSAPP_API_TIMEOUT must be at least 1.")

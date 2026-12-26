@@ -216,12 +216,14 @@ function Field({
   onChange,
   type = "text",
   required = false,
+  disabled = false,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   type?: string;
   required?: boolean;
+  disabled?: boolean;
 }) {
   return (
     <label className="block text-sm font-medium text-slate-700">
@@ -229,6 +231,7 @@ function Field({
       <input
         type={type}
         required={required}
+        disabled={disabled}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         className={inputClass}
@@ -308,26 +311,25 @@ export default function Profile() {
     bio: "",
   });
 
-  // Common personal profile fields for every authenticated CRM role.
-  // This is frontend-only state until the profile update API is finalized.
+  // Common personal profile fields are stored on the authenticated CRM user.
   const [editingPersonalProfile, setEditingPersonalProfile] = useState(false);
   const [personalForm, setPersonalForm] = useState({
     full_name: user?.full_name || "",
-    phone: "",
-    alternate_phone: "",
-    city: "",
-    state: "",
-    country: "",
-    address: "",
+    phone: user?.phone || "",
+    alternate_phone: user?.alternate_phone || "",
+    city: user?.city || "",
+    state: user?.state || "",
+    country: user?.country || "",
+    address: user?.address || "",
   });
   const [personalDisplay, setPersonalDisplay] = useState({
     full_name: user?.full_name || "",
-    phone: "",
-    alternate_phone: "",
-    city: "",
-    state: "",
-    country: "",
-    address: "",
+    phone: user?.phone || "",
+    alternate_phone: user?.alternate_phone || "",
+    city: user?.city || "",
+    state: user?.state || "",
+    country: user?.country || "",
+    address: user?.address || "",
   });
 
   const isTrainer =
@@ -360,57 +362,74 @@ useEffect(() => {
     setError("");
   }
 
-  function savePersonalProfileDraft() {
+  async function savePersonalProfile() {
     if (!personalForm.full_name.trim()) {
       setError("Full name is required.");
       return;
     }
 
-    setPersonalDisplay({
-      ...personalForm,
-      full_name: personalForm.full_name.trim(),
-    });
-    setEditingPersonalProfile(false);
-    showSuccess(
-      "Profile changes saved in this session. Permanent saving will be enabled during API integration.",
-    );
+    setSaving(true);
+    setError("");
+    setSuccess("");
+
+    try {
+      const response = await api.patch("/auth/me", {
+        ...personalForm,
+        full_name: personalForm.full_name.trim(),
+      });
+      const saved = response.data;
+      const nextProfile = {
+        full_name: saved.full_name || "",
+        phone: saved.phone || "",
+        alternate_phone: saved.alternate_phone || "",
+        city: saved.city || "",
+        state: saved.state || "",
+        country: saved.country || "",
+        address: saved.address || "",
+      };
+      setPersonalDisplay(nextProfile);
+      setPersonalForm(nextProfile);
+      await refreshUser();
+      setEditingPersonalProfile(false);
+      showSuccess("Your personal profile has been saved successfully.");
+    } catch (requestError: unknown) {
+      setError(getApiErrorMessage(requestError, "Your profile could not be saved."));
+    } finally {
+      setSaving(false);
+    }
   }
 
   async function loadProfile() {
-    if (!isTrainer) {
-      setLoading(false);
-      return;
-    }
-
     setLoading(true);
     setError("");
 
     try {
-      const profileResponse = await api.get<TrainerProfile>(
-        "/trainers/me",
-      );
+      const userResponse = await api.get<{
+        full_name: string; phone?: string | null; alternate_phone?: string | null;
+        city?: string | null; state?: string | null; country?: string | null; address?: string | null;
+      }>("/auth/me");
+      const account = userResponse.data;
+      const commonProfile = {
+        full_name: account.full_name || "",
+        phone: account.phone || "",
+        alternate_phone: account.alternate_phone || "",
+        city: account.city || "",
+        state: account.state || "",
+        country: account.country || "",
+        address: account.address || "",
+      };
+      setPersonalDisplay(commonProfile);
+      setPersonalForm(commonProfile);
 
+      if (!isTrainer) {
+        setTrainer(null);
+        setLoading(false);
+        return;
+      }
+
+      const profileResponse = await api.get<TrainerProfile>("/trainers/me");
       const profile = profileResponse.data;
-
       setTrainer(profile);
-      setPersonalForm({
-        full_name: profile.full_name || user?.full_name || "",
-        phone: profile.phone || "",
-        alternate_phone: profile.alternate_phone || "",
-        city: profile.city || "",
-        state: profile.state || "",
-        country: profile.country || "",
-        address: profile.address || "",
-      });
-      setPersonalDisplay({
-        full_name: profile.full_name || user?.full_name || "",
-        phone: profile.phone || "",
-        alternate_phone: profile.alternate_phone || "",
-        city: profile.city || "",
-        state: profile.state || "",
-        country: profile.country || "",
-        address: profile.address || "",
-      });
 
       setProfileForm({
         full_name: profile.full_name || "",
@@ -495,7 +514,7 @@ useEffect(() => {
       setError(
         getApiErrorMessage(
           requestError,
-          "Your trainer profile could not be loaded.",
+          "Your profile could not be loaded.",
         ),
       );
     } finally {
@@ -965,6 +984,7 @@ useEffect(() => {
                     setPersonalForm({ ...personalForm, full_name: value })
                   }
                   required
+                  disabled={isTrainer}
                 />
                 <Field
                   label="Phone Number"
@@ -972,6 +992,7 @@ useEffect(() => {
                   onChange={(value) =>
                     setPersonalForm({ ...personalForm, phone: value })
                   }
+                  disabled={isTrainer}
                 />
                 <Field
                   label="Alternate Phone Number"
@@ -1003,6 +1024,12 @@ useEffect(() => {
                 />
               </div>
 
+              {isTrainer && (
+                <p className="text-xs text-amber-700">
+                  Trainers must use the identity verification process to change their full name or primary phone number.
+                </p>
+              )}
+
               <label className="block text-sm font-medium text-slate-700">
                 Complete Address
                 <textarea
@@ -1018,11 +1045,12 @@ useEffect(() => {
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={savePersonalProfileDraft}
+                  onClick={savePersonalProfile}
+                  disabled={saving}
                   className={`${buttonClass} bg-green-600 text-white hover:bg-green-700`}
                 >
                   <Save size={16} />
-                  Save Changes
+                  {saving ? "Saving..." : "Save Changes"}
                 </button>
                 <button
                   type="button"
@@ -1032,9 +1060,6 @@ useEffect(() => {
                   Cancel
                 </button>
               </div>
-              <p className="text-xs text-amber-700">
-                Profile editing is currently in frontend preview mode. Permanent saving will be connected during API integration.
-              </p>
             </div>
           ) : (
             <div className="grid gap-4 sm:grid-cols-2">

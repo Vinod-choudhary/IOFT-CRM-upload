@@ -4,6 +4,8 @@ import { useAuth } from "./context/AuthContext";
 
 // Pages
 const Login = lazy(() => import("./pages/Login"));
+const ForgotPassword = lazy(() => import("./pages/ForgotPassword"));
+const AdminPasswordResetRequests = lazy(() => import("./pages/AdminPasswordResetRequests"));
 const Dashboard = lazy(() => import("./pages/Dashboard"));
 const ChangePassword = lazy(() => import("./pages/ChangePassword"));
 const Settings = lazy(() => import("./pages/Settings"));
@@ -83,6 +85,7 @@ function App() {
       {/* PUBLIC ROUTES */}
       <Route element={<PublicRoute />}>
         <Route path="/login" element={<Login />} />
+        <Route path="/forgot-password" element={<ForgotPassword />} />
       </Route>
 
       {/* AUTHENTICATED ROUTES */}
@@ -251,6 +254,12 @@ function App() {
           {/* User Management - ADMIN ONLY */}
           <Route element={<RoleRoute allowedRoles={["ADMIN"]} />}>
             <Route path="/users" element={<Users />} />
+          </Route>
+
+          {/* Password recovery approvals - ADMIN ONLY */}
+          <Route element={<RoleRoute allowedRoles={["ADMIN"]} />}>
+            <Route path="/admin/password-reset-requests" element={<AdminPasswordResetRequests />} />
+            <Route path="/admin/password-reset-requests/:requestId" element={<AdminPasswordResetRequests />} />
           </Route>
         </Route>
       </Route>

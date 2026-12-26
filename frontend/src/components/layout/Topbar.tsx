@@ -9,6 +9,8 @@ import {
   Circle,
   ExternalLink,
   Trash2,
+  Sun,
+  Moon,
 } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
@@ -55,6 +57,7 @@ const pageTitles: Record<string, string> = {
   "/users": "Users",
   "/settings": "Settings",
   "/change-password": "Change Password",
+  "/admin/password-reset-requests": "Password Reset Requests",
   "/profile": "My Profile",
 };
 
@@ -64,6 +67,10 @@ export default function Topbar({ onMenuClick }: TopbarProps) {
   const { user, logout } = useAuth();
 
   const [isProfileOpen, setIsProfileOpen] = useState(false);
+  const [theme, setTheme] = useState<"light" | "dark">(() => {
+    const saved = localStorage.getItem("ioft-crm-theme");
+    return saved === "dark" ? "dark" : "light";
+  });
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [notifications, setNotifications] = useState<Notification[]>([]);
@@ -77,6 +84,11 @@ export default function Topbar({ onMenuClick }: TopbarProps) {
   >(null);
 
   const currentPage = pageTitles[location.pathname] ?? "IOFT CRM";
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("ioft-crm-theme", theme);
+  }, [theme]);
 
   const refreshUnreadCount = useCallback(async () => {
     try {
@@ -118,6 +130,17 @@ export default function Topbar({ onMenuClick }: TopbarProps) {
       setIsNotificationsLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    const openNotifications = () => {
+      setIsNotificationsOpen(true);
+      setIsProfileOpen(false);
+      void loadNotifications();
+      void refreshUnreadCount();
+    };
+    window.addEventListener("ioft:open-notifications", openNotifications);
+    return () => window.removeEventListener("ioft:open-notifications", openNotifications);
+  }, [loadNotifications, refreshUnreadCount]);
 
   useEffect(() => {
     if (!user) {
@@ -207,6 +230,7 @@ export default function Topbar({ onMenuClick }: TopbarProps) {
       SCHOOL_PARTNERSHIP: `/collaborations?kind=school&recordId=${id}`,
       COLLEGE_ENGAGEMENT: `/collaborations?kind=college&recordId=${id}`,
       BATCH: `/training-programs?batchId=${id}`,
+      PASSWORD_RESET_REQUEST: `/admin/password-reset-requests/${id}`,
     };
     return deepLinks[entityType] ?? null;
   };
@@ -276,7 +300,16 @@ export default function Topbar({ onMenuClick }: TopbarProps) {
       </div>
 
       {/* Right section */}
-      <div className="flex shrink-0 items-center gap-2 sm:gap-4">
+      <div className="flex shrink-0 items-center gap-1.5 sm:gap-4">
+        <button
+          type="button"
+          onClick={() => setTheme((current) => current === "light" ? "dark" : "light")}
+          className="theme-toggle rounded-xl p-2.5 text-slate-600 transition"
+          aria-label={`Switch to ${theme === "light" ? "dark" : "daylight"} mode`}
+          title={`Switch to ${theme === "light" ? "dark" : "daylight"} mode`}
+        >
+          {theme === "light" ? <Moon size={19} /> : <Sun size={19} />}
+        </button>
 
         {/* Notifications */}
         <div className="relative">

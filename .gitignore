@@ -1,47 +1,52 @@
-# Secrets and local environment
+# Environment files and secrets
 .env
 .env.*
 !.env.example
-!deployment/windows/.env.production.example
+!.env.*.example
 
-# Python
+# Dependencies and build output
+node_modules/
 .venv/
 venv/
-__pycache__/
-*.py[cod]
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-
-# Node / build output
-node_modules/
 dist/
 build/
-coverage/
+__pycache__/
+*.py[cod]
+
+# Databases and local data
+*.db
+*.sqlite
+*.sqlite3
+*.dump
+*.backup
+*.bak
+
+# Logs and uploads
+*.log
+uploads/
+private_uploads/
+user_uploads/
+
+# Backup files
+*.pre-*
+*.orig
+*.tmp
 
 # IDE / OS
 .vscode/
-.idea/
 .DS_Store
 Thumbs.db
 
-# Runtime logs and local databases
-*.log
-*.sqlite
-*.sqlite3
-backend/ioft_test.db
-
-# Private uploaded content and backups
-backend/private_uploads/
-private_uploads/
-*.backup
-*.dump
-*.bak
-*.zip
-
-# Temporary and editor files
-*.tmp
-*.swp
-*.before-*.bak
-
+# Temporary migration review files
+*_review.sql
+*_preview.sql
 note
+
+# Additional development protections
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+coverage/
+.idea/
+*.swp
+*.zip

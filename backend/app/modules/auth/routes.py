@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
 
 from fastapi import (
@@ -18,22 +18,34 @@ from app.core.dependencies import (
     get_current_user,
     bearer_scheme,
     hash_access_token,
+    require_roles,
 )
 
 from app.core.security import hash_password, verify_password
 from app.core.jwt import create_access_token, decode_access_token
 
 from app.modules.users.user import User
+from app.modules.users.role import Role
+from app.modules.auth.password_reset_request import PasswordResetRequest
+from app.modules.notifications.service import notification_service
+from app.modules.notifications.email_outbox_service import enqueue_email
+from app.core.config import settings
 from app.modules.auth.token_revocation import RevokedToken
 
 from app.modules.auth.schemas import (
     LoginRequest,
     LoginResponse,
     UserLoginResponse,
+    MyProfileUpdate,
     ChangePasswordRequest,
+    PasswordRecoveryOptionsRequest,
+    PasswordRecoveryOptionsResponse,
+    ForgotPasswordRequest,
+    AdminPasswordResetRequest,
 )
 
 from app.modules.audit.service import audit_service
+from sqlalchemy import text
 
 
 # ============================================================
@@ -186,6 +198,12 @@ def login(
             email=user.email,
             role=user.role.name,
             photo_url=user.photo_url,
+            phone=user.phone,
+            alternate_phone=user.alternate_phone,
+            city=user.city,
+            state=user.state,
+            country=user.country,
+            address=user.address,
         ),
     )
 
@@ -219,6 +237,72 @@ def get_my_profile(
         email=current_user.email,
         role=current_user.role.name,
         photo_url=current_user.photo_url,
+        phone=current_user.phone,
+        alternate_phone=current_user.alternate_phone,
+        city=current_user.city,
+        state=current_user.state,
+        country=current_user.country,
+        address=current_user.address,
+    )
+
+
+@router.patch(
+    "/me",
+    response_model=UserLoginResponse,
+    status_code=status.HTTP_200_OK,
+)
+def update_my_profile(
+    data: MyProfileUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Persist the authenticated user's own editable personal information."""
+    values = data.model_dump(exclude_unset=True)
+
+    # Trainer identity changes must continue through the existing verification
+    # and approval workflow; this endpoint must not bypass that safeguard.
+    role_name = (current_user.role.name if current_user.role else "").strip().upper()
+    if role_name == "TRAINER":
+        restricted_changes = [
+            field for field in ("full_name", "phone")
+            if field in values and values[field] != getattr(current_user, field, None)
+        ]
+        if restricted_changes:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "Trainers must submit full-name or primary-phone changes "
+                    "through the identity verification and administrator approval workflow."
+                ),
+            )
+
+    for field, value in values.items():
+        setattr(current_user, field, value)
+
+    try:
+        db.add(current_user)
+        db.commit()
+        db.refresh(current_user)
+    except SQLAlchemyError:
+        db.rollback()
+        logger.exception("Failed to save personal profile for user_id=%s", current_user.id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Your profile could not be saved. Please try again.",
+        )
+
+    return UserLoginResponse(
+        id=current_user.id,
+        full_name=current_user.full_name,
+        email=current_user.email,
+        role=current_user.role.name,
+        photo_url=current_user.photo_url,
+        phone=current_user.phone,
+        alternate_phone=current_user.alternate_phone,
+        city=current_user.city,
+        state=current_user.state,
+        country=current_user.country,
+        address=current_user.address,
     )
 
 
@@ -530,4 +614,266 @@ def logout(
     return {
         "message": "Successfully logged out.",
         "token_revoked": True,
+    }
+
+# ============================================================
+# 5. PASSWORD RECOVERY OPTIONS
+# ============================================================
+
+@router.post(
+    "/password-recovery-options",
+    response_model=PasswordRecoveryOptionsResponse,
+    status_code=status.HTTP_200_OK,
+)
+def password_recovery_options(
+    payload: PasswordRecoveryOptionsRequest,
+    db: Session = Depends(get_db),
+):
+    """Return recovery methods allowed for the supplied account."""
+    email = str(payload.email).strip().lower()
+    user = db.query(User).filter(User.email == email).first()
+    if user is None or not user.is_active or user.role is None:
+        # Do not reveal whether an account exists.
+        return {"methods": ["EMAIL", "CRM_NOTIFICATION"]}
+    if user.role.name.strip().upper() == "ADMIN":
+        return {"methods": ["EMAIL"]}
+    return {"methods": ["EMAIL", "CRM_NOTIFICATION"]}
+
+
+# ============================================================
+# 6. REQUEST PASSWORD RECOVERY
+# ============================================================
+
+@router.post("/forgot-password", status_code=status.HTTP_202_ACCEPTED)
+def forgot_password(
+    payload: ForgotPasswordRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Create an administrator-mediated password recovery request."""
+    generic_response = {
+        "message": "If the account is eligible, a password recovery request has been sent to the administrators."
+    }
+    email = str(payload.email).strip().lower()
+    method = payload.method.strip().upper()
+    user = db.query(User).filter(User.email == email).first()
+    if user is None or not user.is_active or user.role is None:
+        return generic_response
+
+    # Admin accounts may only use the email recovery channel.
+    if user.role.name.strip().upper() == "ADMIN" and method != "EMAIL":
+        return generic_response
+
+    now = datetime.now(timezone.utc)
+    recent_query = db.query(PasswordResetRequest).filter(
+        PasswordResetRequest.requested_at >= now - timedelta(minutes=30),
+    )
+    # TEMPORARY DIAGNOSTIC: inspect the exact database connection used by this request.
+    try:
+        live_db_info = db.execute(text(
+            """
+            SELECT
+                current_database() AS database_name,
+                current_user AS database_user,
+                inet_server_addr() AS server_address,
+                inet_server_port() AS server_port,
+                current_schema() AS schema_name,
+                current_setting('search_path') AS search_path,
+                to_regclass('public.password_reset_requests') AS public_reset_table,
+                to_regclass('password_reset_requests') AS visible_reset_table
+            """
+        )).fetchone()
+        logger.error("PASSWORD RESET DB DIAGNOSTIC: %s", live_db_info)
+    except Exception:
+        logger.exception("PASSWORD RESET DB DIAGNOSTIC QUERY FAILED.")
+        raise
+
+    recent_user_count = recent_query.filter(PasswordResetRequest.user_id == user.id).count()
+    client_ip = request.client.host if request.client else None
+    recent_ip_count = (
+        recent_query.filter(PasswordResetRequest.request_ip == client_ip).count()
+        if client_ip else 0
+    )
+    if recent_user_count >= 3 or recent_ip_count >= 10:
+        return generic_response
+
+    admins = (
+        db.query(User)
+        .join(Role, User.role_id == Role.id)
+        .filter(Role.name == "ADMIN", User.is_active.is_(True))
+        .all()
+    )
+    if not admins:
+        logger.error("Password recovery request could not be routed: no active administrators.")
+        return generic_response
+
+    reset_request = PasswordResetRequest(
+        user_id=user.id,
+        method=method,
+        status="PENDING",
+        requested_at=now,
+        expires_at=now + timedelta(hours=24),
+        request_ip=request.client.host if request.client else None,
+        user_agent=(request.headers.get("user-agent") or "")[:500] or None,
+    )
+    try:
+        db.add(reset_request)
+        db.flush()
+        display_role = user.role.name.replace("_", " ").title()
+        admin_url = f"{settings.FRONTEND_BASE_URL}/admin/password-reset-requests/{reset_request.id}"
+        if method == "EMAIL":
+            subject = f"IOFT CRM - Password reset request #{reset_request.id}"
+            body = (
+                "A password reset has been requested for an IOFT CRM account.\n\n"
+                f"User: {user.full_name}\nRole: {display_role}\n"
+                f"Email: {user.email}\nRequest ID: {reset_request.id}\n\n"
+                "Sign in with an administrator account to review and complete this request:\n"
+                f"{admin_url}\n\n"
+                "This request expires in 24 hours. Do not forward this message outside IOFT.\n"
+            )
+            for admin in admins:
+                enqueue_email(db, recipient=admin.email, subject=subject, body=body)
+        elif method == "CRM_NOTIFICATION":
+            for admin in admins:
+                notification_service.create_notification(
+                    db,
+                    recipient_user_id=admin.id,
+                    title="Password reset approval required",
+                    message=(
+                        f"{user.full_name} ({display_role}) has requested a password reset. "
+                        "Review this request before changing the account password."
+                    ),
+                    category="PASSWORD_RESET",
+                    related_entity_type="PASSWORD_RESET_REQUEST",
+                    related_entity_id=reset_request.id,
+                    dedupe_key=f"PASSWORD_RESET_REQUEST:{reset_request.id}:ADMIN:{admin.id}",
+                )
+        audit_service.create_log(
+            db,
+            actor_id=user.id,
+            action="PASSWORD_RESET_REQUESTED",
+            module_name="Authentication",
+            entity_type="PasswordResetRequest",
+            entity_id=reset_request.id,
+            description="A password recovery request was submitted.",
+            new_values={"method": method, "status": "PENDING", "role": display_role},
+            ip_address=reset_request.request_ip,
+            user_agent=reset_request.user_agent,
+            commit=False,
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("Unable to create password recovery request.")
+        # Keep the public response generic.
+    return generic_response
+
+
+# ============================================================
+# 7. ADMINISTRATOR PASSWORD RESET REQUESTS
+# ============================================================
+
+@router.get("/password-reset-requests", status_code=status.HTTP_200_OK)
+def list_password_reset_requests(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("ADMIN")),
+):
+    requests = (
+        db.query(PasswordResetRequest)
+        .filter(PasswordResetRequest.status == "PENDING")
+        .order_by(PasswordResetRequest.requested_at.desc())
+        .all()
+    )
+    now = datetime.now(timezone.utc)
+    result = []
+    for item in requests:
+        if item.expires_at <= now:
+            item.status = "EXPIRED"
+            continue
+        result.append({
+            "id": item.id,
+            "user_id": item.user_id,
+            "full_name": item.user.full_name,
+            "email": item.user.email,
+            "role": item.user.role.name if item.user.role else "UNKNOWN",
+            "method": item.method,
+            "status": item.status,
+            "requested_at": item.requested_at,
+            "expires_at": item.expires_at,
+        })
+    db.commit()
+    return {"requests": result, "total": len(result)}
+
+
+@router.get("/password-reset-requests/{request_id}", status_code=status.HTTP_200_OK)
+def get_password_reset_request(
+    request_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("ADMIN")),
+):
+    item = db.query(PasswordResetRequest).filter(PasswordResetRequest.id == request_id).first()
+    if item is None or item.status != "PENDING" or item.expires_at <= datetime.now(timezone.utc):
+        raise HTTPException(status_code=404, detail="Password reset request not found or expired.")
+    return {
+        "id": item.id,
+        "user_id": item.user_id,
+        "full_name": item.user.full_name,
+        "email": item.user.email,
+        "role": item.user.role.name if item.user.role else "UNKNOWN",
+        "method": item.method,
+        "status": item.status,
+        "requested_at": item.requested_at,
+        "expires_at": item.expires_at,
+    }
+
+
+@router.post("/password-reset-requests/{request_id}/reset", status_code=status.HTTP_200_OK)
+def complete_admin_password_reset(
+    request_id: int,
+    payload: AdminPasswordResetRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("ADMIN")),
+):
+    item = (
+        db.query(PasswordResetRequest)
+        .filter(PasswordResetRequest.id == request_id)
+        .with_for_update()
+        .first()
+    )
+    now = datetime.now(timezone.utc)
+    if item is None or item.status != "PENDING" or item.expires_at <= now:
+        raise HTTPException(status_code=404, detail="Password reset request not found or expired.")
+    target_user = db.query(User).filter(User.id == item.user_id).with_for_update().first()
+    if target_user is None or not target_user.is_active:
+        raise HTTPException(status_code=409, detail="The requested account is no longer active.")
+    try:
+        target_user.hashed_password = hash_password(payload.new_password)
+        target_user.token_version += 1
+        item.status = "COMPLETED"
+        item.completed_at = now
+        item.completed_by_user_id = current_user.id
+        audit_service.create_log(
+            db,
+            actor_id=current_user.id,
+            action="ADMIN_PASSWORD_RESET",
+            module_name="Authentication",
+            entity_type="User",
+            entity_id=target_user.id,
+            description=f"Administrator reset the password for {target_user.email}.",
+            old_values=None,
+            new_values={"password_reset": True, "sessions_invalidated": True, "request_id": item.id},
+            ip_address=request.client.host if request.client else None,
+            user_agent=request.headers.get("user-agent"),
+            commit=False,
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("Administrator password reset failed for request %s.", request_id)
+        raise HTTPException(status_code=500, detail="Unable to reset the account password.")
+    return {
+        "message": "The account password was reset successfully. The user must sign in again.",
+        "user_id": target_user.id,
+        "sessions_invalidated": True,
     }

@@ -69,15 +69,44 @@ class User(Base):
         nullable=False
     )
 
+    # Self-service personal contact details shared by every CRM role.
+    phone: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    alternate_phone: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    city: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    state: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    country: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    address: Mapped[str | None] = mapped_column(String(5000), nullable=True)
+
     photo_storage_key: Mapped[str | None] = mapped_column(
         String(255),
         nullable=True,
     )
+
     photo_mime_type: Mapped[str | None] = mapped_column(
         String(50),
         nullable=True,
     )
+
     photo_updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    # WhatsApp contact and explicit messaging consent.
+    whatsapp_phone: Mapped[str | None] = mapped_column(
+        String(20),
+        unique=True,
+        index=True,
+        nullable=True,
+    )
+
+    whatsapp_opt_in: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        nullable=False,
+    )
+
+    whatsapp_consent_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
     )
@@ -91,9 +120,11 @@ class User(Base):
     def photo_url(self) -> str | None:
         if not self.photo_storage_key:
             return None
+
         version = (
             int(self.photo_updated_at.timestamp() * 1_000_000)
             if self.photo_updated_at
             else 0
         )
+
         return f"/profile-photos/users/{self.id}?v={version}"

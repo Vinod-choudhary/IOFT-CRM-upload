@@ -1,9 +1,13 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+﻿from fastapi import APIRouter, Depends, HTTPException, status
+from datetime import datetime, timezone
+import re
+from datetime import datetime, timezone
+import re
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy.exc import IntegrityError
 
-from app.core.dependencies import get_db, require_roles
+from app.core.dependencies import get_db, require_roles, get_current_user
 from app.core.security import hash_password
 
 from app.modules.users.user import User
@@ -16,6 +20,7 @@ from app.modules.users.schemas import (
     UserStatusUpdate,
     UserResponse,
     UserListResponse,
+    WhatsAppPreferencesUpdate,
 )
 
 from app.modules.audit.service import audit_service
@@ -51,6 +56,9 @@ def serialize_user(user: User) -> UserResponse:
         created_at=user.created_at,
         updated_at=user.updated_at,
         photo_url=user.photo_url,
+        whatsapp_phone=user.whatsapp_phone,
+        whatsapp_opt_in=user.whatsapp_opt_in,
+        whatsapp_consent_at=user.whatsapp_consent_at,
     )
 
 
@@ -93,6 +101,52 @@ def list_roles(db: Session = Depends(get_db)):
 
 
 # ============================================================
+# WHATSAPP CONTACT AND CONSENT â€” CURRENT USER
+# Keep this route before /{user_id} so "me" is not parsed as an ID.
+# ============================================================
+
+@router.patch("/me/whatsapp", status_code=status.HTTP_200_OK)
+def update_my_whatsapp_preferences(
+    data: WhatsAppPreferencesUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    phone = (data.whatsapp_phone or "").strip()
+    if phone:
+        # Store E.164 only. Example: +919876543210.
+        if not re.fullmatch(r"\+[1-9][0-9]{7,14}", phone):
+            raise HTTPException(
+                status_code=422,
+                detail="Enter the WhatsApp number in international format, e.g. +919876543210.",
+            )
+        duplicate = db.query(User).filter(
+            User.whatsapp_phone == phone,
+            User.id != current_user.id,
+        ).first()
+        if duplicate:
+            raise HTTPException(status_code=409, detail="This WhatsApp number is already linked to another CRM user.")
+    elif data.whatsapp_opt_in:
+        raise HTTPException(status_code=422, detail="Add a WhatsApp number before enabling consent.")
+
+    current_user.whatsapp_phone = phone or None
+    current_user.whatsapp_opt_in = bool(data.whatsapp_opt_in and phone)
+    current_user.whatsapp_consent_at = datetime.now(timezone.utc) if current_user.whatsapp_opt_in else None
+    db.commit()
+    db.refresh(current_user)
+    return {
+        "whatsapp_phone": current_user.whatsapp_phone,
+        "whatsapp_opt_in": current_user.whatsapp_opt_in,
+        "whatsapp_consent_at": current_user.whatsapp_consent_at,
+        "message": "WhatsApp preferences updated.",
+    }
+
+
+# ============================================================
+# WHATSAPP CONTACT AND CONSENT â€” CURRENT USER
+# Keep this route before /{user_id} so "me" is not parsed as an ID.
+# ============================================================
+
+@router.patch("/me/whatsapp", status_code=status.HTTP_200_OK)
 # 2. GET USER BY ID
 # ============================================================
 
@@ -358,6 +412,25 @@ def update_user(
             )
 
         user.email = new_email
+
+    if "whatsapp_phone" in updates:
+        phone = (updates["whatsapp_phone"] or "").strip()
+        if phone:
+            if not re.fullmatch(r"\+[1-9][0-9]{7,14}", phone):
+                raise HTTPException(status_code=422, detail="WhatsApp number must use international E.164 format.")
+            duplicate = db.query(User).filter(User.whatsapp_phone == phone, User.id != user_id).first()
+            if duplicate:
+                raise HTTPException(status_code=409, detail="This WhatsApp number is already linked to another CRM user.")
+        user.whatsapp_phone = phone or None
+        if not phone:
+            user.whatsapp_opt_in = False
+            user.whatsapp_consent_at = None
+
+    if "whatsapp_opt_in" in updates and updates["whatsapp_opt_in"] is not None:
+        if updates["whatsapp_opt_in"] and not user.whatsapp_phone:
+            raise HTTPException(status_code=422, detail="Add a WhatsApp number before enabling consent.")
+        user.whatsapp_opt_in = bool(updates["whatsapp_opt_in"])
+        user.whatsapp_consent_at = datetime.now(timezone.utc) if user.whatsapp_opt_in else None
 
     if "role_id" in updates and updates["role_id"] is not None:
 

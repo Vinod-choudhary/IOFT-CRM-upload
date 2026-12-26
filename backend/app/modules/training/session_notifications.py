@@ -99,6 +99,19 @@ def generate_training_session_reminders(
                     f"training-session:{session.id}:{category.lower()}:"
                     f"{stamp}:user:{recipient.id}"
                 ),
+                email_details={
+                    "Session": session.session_title,
+                    "Topic": session.topic,
+                    "Description": session.description,
+                    "Training Program": session.batch.training_program.program_name if session.batch and session.batch.training_program else None,
+                    "Batch": session.batch.batch_name if session.batch else None,
+                    "Batch Code": session.batch.batch_code if session.batch else None,
+                    "Date": session.session_date.strftime("%A, %d %B %Y"),
+                    "Time": f"{session.start_time:%I:%M %p} - {session.end_time:%I:%M %p}",
+                    "Duration": f"{session.duration_minutes} minutes",
+                    "Location": session.location or (session.batch.location if session.batch else None),
+                    "Session Status": session.session_status.replace("_", " ").title(),
+                },
             ))
 
     if created:

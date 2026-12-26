@@ -14,6 +14,12 @@ export interface User {
   email: string;
   role: string;
   photo_url?: string | null;
+  phone?: string | null;
+  alternate_phone?: string | null;
+  city?: string | null;
+  state?: string | null;
+  country?: string | null;
+  address?: string | null;
 }
 
 interface LoginResponse {

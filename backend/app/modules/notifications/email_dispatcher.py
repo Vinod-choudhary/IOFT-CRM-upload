@@ -12,6 +12,7 @@ from app.core.email_service import send_email
 from app.modules.notifications.email_outbox import EmailOutbox
 from app.modules.notifications.email_outbox_service import (
     decrypt_email_body,
+    decode_email_payload,
 )
 
 
@@ -132,12 +133,14 @@ def process_email(email_id: int) -> None:
 
     # SMTP must not run while holding a database transaction.
     try:
-        body = decrypt_email_body(encrypted_body)
+        decrypted_payload = decrypt_email_body(encrypted_body)
+        body, html_body = decode_email_payload(decrypted_payload)
 
         send_email(
             recipient=recipient,
             subject=subject,
             body=body,
+            html_body=html_body,
         )
 
     except Exception as exc:

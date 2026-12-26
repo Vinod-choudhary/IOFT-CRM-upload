@@ -59,30 +59,80 @@ ASSIGNMENT_STATUSES = {
 # ============================================================
 
 def _notify_assignment_user(db: Session, assignment: TrainerAssignment, trainer_id: int, title: str, category: str, event_key: str) -> bool:
-    """Notify the active login account linked to a trainer profile."""
+    """Notify the linked trainer account or email an external trainer contact."""
     trainer = db.query(Trainer).filter(Trainer.id == trainer_id).first()
-    if trainer is None or trainer.user_id is None:
+    if trainer is None or trainer.lifecycle_status != "ACTIVE":
         return False
-    recipient = db.query(User).filter(User.id == trainer.user_id, User.is_active.is_(True)).first()
-    if recipient is None:
-        return False
-    program = db.query(TrainingProgram).filter(TrainingProgram.id == assignment.training_program_id).first()
-    program_name = program.program_name if program else "your training program"
+
+    program = db.query(TrainingProgram).filter(
+        TrainingProgram.id == assignment.training_program_id
+    ).first()
+    batch = db.query(Batch).filter(Batch.id == assignment.batch_id).first() if assignment.batch_id else None
+    session = db.query(TrainingSession).filter(
+        TrainingSession.id == assignment.training_session_id
+    ).first() if assignment.training_session_id else None
+    assigning_user = db.query(User).filter(
+        User.id == assignment.created_by_id
+    ).first() if assignment.created_by_id else None
+
     date_text = assignment.start_date.strftime("%d %b %Y")
     if assignment.end_date is not None:
         date_text += f" to {assignment.end_date.strftime('%d %b %Y')}"
-    return notification_service.create_notification(
-        db,
-        recipient_user_id=recipient.id,
-        title=title,
-        message=(f"{assignment.assignment_title} for {program_name} is scheduled from {date_text}. "
-                 f"Assignment status: {assignment.assignment_status.replace('_', ' ').title()}."),
-        category=category,
-        related_entity_type="TRAINER_ASSIGNMENT",
-        related_entity_id=assignment.id,
-        dedupe_key=(f"trainer-assignment:{assignment.id}:{event_key}:user:{recipient.id}:"
-                    f"{datetime.now(timezone.utc).isoformat(timespec='microseconds')}"),
+    program_name = program.program_name if program else "Training program"
+    message = (
+        f"{assignment.assignment_title} for {program_name} is scheduled from {date_text}. "
+        f"Assignment status: {assignment.assignment_status.replace('_', ' ').title()}. "
+        "Please review the details and respond to the assignment in IOFT CRM."
     )
+    details = {
+        "Assignment": assignment.assignment_title,
+        "Training Program": program_name,
+        "Program Code": program.program_code if program else None,
+        "Batch": batch.batch_name if batch else None,
+        "Batch Code": batch.batch_code if batch else None,
+        "Linked Session": session.session_title if session else None,
+        "Session Date": session.session_date.strftime("%d %b %Y") if session else None,
+        "Session Time": f"{session.start_time:%I:%M %p} - {session.end_time:%I:%M %p}" if session else None,
+        "Assignment Period": date_text,
+        "Assignment Status": assignment.assignment_status.replace("_", " ").title(),
+        "Confirmation Required": assignment.confirmation_status == "PENDING",
+        "Instructions / Remarks": assignment.remarks,
+        "Assigned By": assigning_user.full_name if assigning_user else None,
+    }
+    event_stamp = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+    dedupe_key = f"trainer-assignment:{assignment.id}:{event_key}:user:{trainer.user_id or trainer.id}:{event_stamp}"
+
+    if trainer.user_id is not None:
+        recipient = db.query(User).filter(
+            User.id == trainer.user_id,
+            User.is_active.is_(True),
+        ).first()
+        if recipient is not None:
+            return notification_service.create_notification(
+                db,
+                recipient_user_id=recipient.id,
+                title=title,
+                message=message,
+                category=category,
+                related_entity_type="TRAINER_ASSIGNMENT",
+                related_entity_id=assignment.id,
+                dedupe_key=dedupe_key,
+                email_details=details,
+            )
+
+    # External trainers may have an email address without a CRM login.
+    if trainer.email:
+        notification_service.queue_direct_email(
+            db,
+            recipient_email=trainer.email,
+            recipient_name=trainer.full_name,
+            title=title,
+            message=message,
+            category=category,
+            details=details,
+        )
+        return True
+    return False
 
 
 def save_record(db: Session, record):
@@ -748,11 +798,13 @@ def _notify_assigned_trainers_of_session_change(
     *,
     change_label: str,
 ) -> int:
-    """Notify linked trainer accounts when an assigned session changes."""
+    """Notify trainers assigned directly, through the batch, or through its program."""
     batch = db.query(Batch).filter(Batch.id == session.batch_id).first()
     if batch is None:
         return 0
-
+    program = db.query(TrainingProgram).filter(
+        TrainingProgram.id == batch.training_program_id
+    ).first()
     assignments = (
         db.query(TrainerAssignment)
         .join(Trainer, Trainer.id == TrainerAssignment.trainer_id)
@@ -771,34 +823,61 @@ def _notify_assigned_trainers_of_session_change(
         )
         .all()
     )
-
     recipients = {}
+    direct_trainers = {}
     for assignment in assignments:
         trainer = assignment.trainer
         user = trainer.user if trainer is not None else None
         if user is not None and user.is_active:
-            recipients[user.id] = user
+            recipients[user.id] = (user, trainer)
+        elif trainer is not None and trainer.email:
+            direct_trainers[trainer.id] = trainer
 
     created = 0
     event_stamp = session.updated_at.isoformat(timespec="microseconds") if session.updated_at else datetime.now(timezone.utc).isoformat(timespec="microseconds")
     session_start = f"{session.session_date:%d %b %Y} at {session.start_time:%I:%M %p}"
-    for recipient in recipients.values():
+    title = "New training session scheduled" if change_label == "created" else "Training session schedule updated"
+    message = (
+        f"Session '{session.session_title}' was {change_label}. "
+        f"Scheduled for {session_start} until {session.end_time:%I:%M %p}. "
+        "Please review the session details in IOFT CRM."
+    )
+    details = {
+        "Session": session.session_title,
+        "Topic": session.topic,
+        "Description": session.description,
+        "Training Program": program.program_name if program else None,
+        "Batch": batch.batch_name,
+        "Batch Code": batch.batch_code,
+        "Date": session.session_date.strftime("%A, %d %B %Y"),
+        "Time": f"{session.start_time:%I:%M %p} - {session.end_time:%I:%M %p}",
+        "Duration": f"{session.duration_minutes} minutes",
+        "Location": session.location or batch.location,
+        "Session Status": session.session_status.replace("_", " ").title(),
+    }
+    for recipient, trainer in recipients.values():
         created += int(notification_service.create_notification(
             db,
             recipient_user_id=recipient.id,
-            title="Training session schedule updated",
-            message=(
-                f"Session '{session.session_title}' was {change_label}. "
-                f"Scheduled for {session_start}."
-            ),
+            title=title,
+            message=message,
             category="TRAINING_SCHEDULE_CHANGED",
             related_entity_type="TRAINING_SESSION",
             related_entity_id=session.id,
-            dedupe_key=(
-                f"training-session:{session.id}:schedule-change:"
-                f"{event_stamp}:user:{recipient.id}"
-            ),
+            dedupe_key=f"training-session:{session.id}:schedule-change:{event_stamp}:user:{recipient.id}",
+            email_details=details,
         ))
+    for trainer in direct_trainers.values():
+        notification_service.queue_direct_email(
+            db,
+            recipient_email=trainer.email,
+            recipient_name=trainer.full_name,
+            title=title,
+            message=message,
+            category="TRAINING_SCHEDULE_CHANGED",
+            details=details,
+        )
+        created += 1
     return created
 
 
@@ -816,7 +895,13 @@ def create_session(db: Session, data):
     )
 
     session = TrainingSession(**data.model_dump())
-
+    db.add(session)
+    db.flush()
+    _notify_assigned_trainers_of_session_change(
+        db,
+        session,
+        change_label="created",
+    )
     return save_record(db, session)
 
 
