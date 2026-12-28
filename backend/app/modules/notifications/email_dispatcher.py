@@ -22,6 +22,7 @@ POLL_INTERVAL_SECONDS = 5
 BATCH_SIZE = 10
 MAX_ATTEMPTS = 5
 LEASE_SECONDS = 120
+MAX_ERROR_LOG_LENGTH = 500
 
 
 def utc_now() -> datetime:
@@ -32,6 +33,21 @@ def retry_delay(attempt: int) -> int:
     """Exponential retry delay, capped at one hour."""
 
     return min(60 * (2 ** max(attempt - 1, 0)), 3600)
+
+
+def safe_error_message(exc: Exception) -> str:
+    """
+    Return a limited, single-line diagnostic message.
+
+    Never log email body content, passwords or environment variables.
+    """
+
+    message = str(exc).replace("\r", " ").replace("\n", " ").strip()
+
+    if not message:
+        message = "No additional error message provided."
+
+    return message[:MAX_ERROR_LOG_LENGTH]
 
 
 def claim_emails() -> list[int]:
@@ -113,7 +129,6 @@ def process_email(email_id: int) -> None:
         if email is None:
             return
 
-        # Copy required values before releasing the DB lock.
         recipient = email.recipient
         subject = email.subject
         encrypted_body = email.body
@@ -144,6 +159,17 @@ def process_email(email_id: int) -> None:
         )
 
     except Exception as exc:
+        error_type = type(exc).__name__
+        error_message = safe_error_message(exc)
+
+        logger.error(
+            "Email delivery exception. "
+            "Outbox ID: %s | Error type: %s | Details: %s",
+            email_id,
+            error_type,
+            error_message,
+        )
+
         db = SessionLocal()
 
         try:
@@ -158,14 +184,18 @@ def process_email(email_id: int) -> None:
                 return
 
             email.attempts += 1
-            email.last_error = type(exc).__name__
+            email.last_error = error_type
             email.updated_at = utc_now()
 
             if email.attempts >= MAX_ATTEMPTS:
                 email.status = "FAILED"
+
                 logger.error(
-                    "Email delivery permanently failed. Outbox ID: %s",
+                    "Email delivery permanently failed. "
+                    "Outbox ID: %s | Attempts: %s | Error type: %s",
                     email_id,
+                    email.attempts,
+                    error_type,
                 )
 
             else:
@@ -175,10 +205,11 @@ def process_email(email_id: int) -> None:
                 )
 
                 logger.warning(
-                    "Email delivery failed. Retry scheduled. "
-                    "Outbox ID: %s, Attempt: %s",
+                    "Email retry scheduled. "
+                    "Outbox ID: %s | Attempt: %s | Error type: %s",
                     email_id,
                     email.attempts,
+                    error_type,
                 )
 
             db.commit()
