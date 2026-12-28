@@ -31,12 +31,16 @@ TEST_SCHEMA = (
         description VARCHAR(255)
     )
     """,
-    """
+        """
     CREATE TABLE users (
-        id INTEGER PRIMARY KEY, full_name VARCHAR(150) NOT NULL,
-        email VARCHAR(255) NOT NULL, hashed_password VARCHAR(255) NOT NULL,
-        role_id INTEGER NOT NULL, is_active BOOLEAN NOT NULL,
-        token_version INTEGER NOT NULL, created_at DATETIME NOT NULL,
+        id INTEGER PRIMARY KEY,
+        full_name VARCHAR(150) NOT NULL,
+        email VARCHAR(255) NOT NULL,
+        hashed_password VARCHAR(255) NOT NULL,
+        role_id INTEGER NOT NULL,
+        is_active BOOLEAN NOT NULL,
+        token_version INTEGER NOT NULL,
+        created_at DATETIME NOT NULL,
         updated_at DATETIME NOT NULL,
         phone VARCHAR(30),
         alternate_phone VARCHAR(30),
@@ -134,21 +138,6 @@ TEST_SCHEMA = (
     )
     """,
     """
-    CREATE TABLE email_outbox (
-        id INTEGER PRIMARY KEY,
-        recipient VARCHAR(255) NOT NULL,
-        subject VARCHAR(255) NOT NULL,
-        body TEXT NOT NULL,
-        status VARCHAR(20) NOT NULL,
-        attempts INTEGER NOT NULL DEFAULT 0,
-        last_error TEXT,
-        scheduled_at DATETIME NOT NULL,
-        sent_at DATETIME,
-        created_at DATETIME NOT NULL,
-        updated_at DATETIME NOT NULL
-    )
-    """,
-    """
     CREATE TABLE notification_preferences (
         id INTEGER PRIMARY KEY,
         user_id INTEGER NOT NULL,
@@ -164,6 +153,25 @@ TEST_SCHEMA = (
     """
     CREATE INDEX ix_notification_preferences_user_id
     ON notification_preferences (user_id)
+    """,
+        """
+    CREATE TABLE email_outbox (
+        id INTEGER PRIMARY KEY,
+        recipient VARCHAR(255) NOT NULL,
+        subject VARCHAR(255) NOT NULL,
+        body TEXT NOT NULL,
+        status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        scheduled_at DATETIME NOT NULL,
+        sent_at DATETIME,
+        created_at DATETIME NOT NULL,
+        updated_at DATETIME NOT NULL,
+        CONSTRAINT check_email_outbox_status
+            CHECK (status IN ('PENDING', 'PROCESSING', 'SENT', 'FAILED')),
+        CONSTRAINT check_email_outbox_attempts
+            CHECK (attempts >= 0)
+    )
     """,
 )
 
