@@ -91,7 +91,7 @@ class MyProfilePersistenceTests(unittest.TestCase):
             "/auth/me",
             json={
                 "full_name": "Updated Person",
-                "email": "attacker@example.test",
+                "email": "attacker@example.com",
                 "role_id": 1,
                 "is_active": False,
             },
